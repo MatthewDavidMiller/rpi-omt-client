@@ -37,16 +37,33 @@ impl AudioTrace {
         Some(Self { out: open(".audio")?, rows: 0 })
     }
 
-    pub fn written(&mut self, frame: &Frame, queued: u64, rate: i32, underruns: u64) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn written(
+        &mut self,
+        frame: &Frame,
+        queued: u64,
+        rate: i32,
+        underruns: u64,
+        xruns: u64,
+        starvations: u64,
+        concealed: u64,
+        trimmed: u64,
+        target_ms: u64,
+    ) {
         let _ = writeln!(
             self.out,
-            "{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{}",
             frame.header.map_or(0, |h| h.timestamp),
             frame.complete_ns,
             omt_sys::posix::monotonic_ns(),
             queued,
             rate,
-            underruns
+            underruns,
+            xruns,
+            starvations,
+            concealed,
+            trimmed,
+            target_ms
         );
         self.rows += 1;
         if self.rows.is_multiple_of(FLUSH_ROWS) {

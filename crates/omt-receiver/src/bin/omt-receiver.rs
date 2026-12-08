@@ -15,7 +15,7 @@ use omt_common::{Error, json};
 use omt_protocol::{FrameType, is_valid_target};
 use omt_receiver::channel::{Channel, Endpoint, Recv};
 use omt_receiver::{discovery, play};
-use omt_receiver_core::{PlaybackStatus, VideoCeiling, sanitize_detail};
+use omt_receiver_core::{AudioProfile, PlaybackStatus, VideoCeiling, sanitize_detail};
 use omt_sys::posix::{STOP_REQUESTED, install_stop_signals};
 
 /// More options than any subcommand accepts, which bounds the parse.
@@ -25,7 +25,8 @@ fn usage() -> ExitCode {
     eprintln!(
         "Usage: omt-receiver --version | discover --wait-ms N --json | probe --target TARGET \
          --timeout-ms N --json | play --target TARGET --connector auto|HDMI-A-1|HDMI-A-2 \
-         --status-file PATH --video-ceiling WIDTHxHEIGHT@FPS[,...]"
+         --status-file PATH --video-ceiling WIDTHxHEIGHT@FPS[,...] \
+         [--audio-profile auto|low-latency|high-resilience]"
     );
     ExitCode::from(2)
 }
@@ -251,7 +252,14 @@ fn probe(o: &Options) -> Result<ExitCode, Error> {
 }
 
 fn play_command(o: &Options) -> Result<ExitCode, Error> {
-    o.allowed(&["--target", "--connector", "--status-file", "--retry-seconds", "--video-ceiling"])?;
+    o.allowed(&[
+        "--target",
+        "--connector",
+        "--status-file",
+        "--retry-seconds",
+        "--video-ceiling",
+        "--audio-profile",
+    ])?;
     let target = o.required("--target")?;
     let path = o.required("--status-file")?;
     let retry = o.number("--retry-seconds", 2, 1, 30)?;
@@ -260,6 +268,9 @@ fn play_command(o: &Options) -> Result<ExitCode, Error> {
     // own ceiling, so this only applies to a hand-run receiver.
     let ceiling = VideoCeiling::parse(
         o.find("--video-ceiling").and_then(Option::as_deref).unwrap_or("1920x1080@60"),
+    )?;
+    let audio_profile = AudioProfile::parse(
+        o.find("--audio-profile").and_then(Option::as_deref).unwrap_or("auto"),
     )?;
     if !is_valid_target(target) || !["auto", "HDMI-A-1", "HDMI-A-2"].contains(&preference) {
         return Err(Error::new("Invalid play options."));
@@ -272,6 +283,7 @@ fn play_command(o: &Options) -> Result<ExitCode, Error> {
         preference: preference.to_owned(),
         retry_ms: retry * 1000,
         ceiling,
+        audio_profile,
     };
     play::run(&options, &status, &STOP_REQUESTED);
     Ok(ExitCode::SUCCESS)

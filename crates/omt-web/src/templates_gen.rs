@@ -440,7 +440,31 @@ fn system_content(out: &mut String, scope: &Scope<'_>) {
     tv::render(out, if tv::truthy(tv::attr(tv::lookup(scope, "video_limit"), "overridden")) { tv::attr(tv::lookup(scope, "video_limit"), "effective") } else { &LIT_10 });
     out.push_str("\">\n            <p class=\"field-help\" id=\"video_limit_help\">One or more WIDTHxHEIGHT@FPS\n               limits, separated by commas, such as\n               <code>1920x1080@30,1280x720@60</code>. Video is accepted when it fits\n               within any one of them. Leave empty to use this board's default of\n               ");
     tv::render(out, tv::attr(tv::lookup(scope, "video_limit"), "board_default"));
-    out.push_str(".</p>\n        </div>\n        <button type=\"submit\" class=\"button\">Save video limit</button>\n    </form>\n</section>\n<section class=\"card danger-zone\" aria-labelledby=\"reboot-heading\">\n    <p class=\"eyebrow\">Danger zone</p>\n    <h2 id=\"reboot-heading\">Reboot operating system</h2>\n    <p>Rebooting stops playback and disconnects this Web GUI until the Raspberry Pi starts again.</p>\n    <div class=\"button-row\">\n        <a class=\"button button-danger\" href=\"/system/reboot\">Reboot OS…</a>\n    </div>\n</section>\n");
+    out.push_str(".</p>\n        </div>\n        <button type=\"submit\" class=\"button\">Save video limit</button>\n    </form>\n</section>\n<section class=\"card\" aria-labelledby=\"audio-resilience-heading\">\n    <h2 id=\"audio-resilience-heading\">Audio resilience</h2>\n    <p>Current profile: <strong>");
+    tv::render(out, tv::attr(tv::lookup(scope, "audio_resilience"), "effective_label"));
+    out.push_str("</strong>.\n       ");
+    tv::render(out, tv::attr(tv::lookup(scope, "audio_resilience"), "effective_description"));
+    out.push_str("</p>\n    ");
+    if tv::truthy(tv::attr(tv::lookup(scope, "audio_resilience"), "error")) {
+        out.push_str("\n    <p class=\"notice notice-warning\" role=\"status\">Saved audio profile is invalid: ");
+        tv::render(out, tv::attr(tv::lookup(scope, "audio_resilience"), "error"));
+        out.push_str("</p>\n    ");
+    }
+    out.push_str("\n    <form method=\"POST\" action=\"/system/audio-profile\">\n        <input type=\"hidden\" name=\"csrf_token\" value=\"");
+    tv::render(out, tv::lookup(scope, "csrf_token"));
+    out.push_str("\">\n        <div class=\"field\">\n            <label for=\"audio_profile\">Buffering profile</label>\n            <select id=\"audio_profile\" name=\"audio_profile\" aria-describedby=\"audio_profile_help\">\n                <option value=\"auto\"");
+    if tv::truthy(tv::attr(tv::lookup(scope, "audio_resilience"), "is_auto")) {
+        out.push_str(" selected");
+    }
+    out.push_str(">Auto (adaptive — recommended)</option>\n                <option value=\"low-latency\"");
+    if tv::truthy(tv::attr(tv::lookup(scope, "audio_resilience"), "is_low_latency")) {
+        out.push_str(" selected");
+    }
+    out.push_str(">Low latency (tight lip-sync)</option>\n                <option value=\"high-resilience\"");
+    if tv::truthy(tv::attr(tv::lookup(scope, "audio_resilience"), "is_high_resilience")) {
+        out.push_str(" selected");
+    }
+    out.push_str(">High resilience (bad Wi-Fi)</option>\n            </select>\n            <p class=\"field-help\" id=\"audio_profile_help\">Auto starts at low latency (~160 ms)\n               and widens automatically up to 400 ms when Wi-Fi stalls occur. Choose High\n               resilience for rooms with weak or congested Wi-Fi.</p>\n        </div>\n        <button type=\"submit\" class=\"button\">Save audio profile</button>\n    </form>\n</section>\n<section class=\"card danger-zone\" aria-labelledby=\"reboot-heading\">\n    <p class=\"eyebrow\">Danger zone</p>\n    <h2 id=\"reboot-heading\">Reboot operating system</h2>\n    <p>Rebooting stops playback and disconnects this Web GUI until the Raspberry Pi starts again.</p>\n    <div class=\"button-row\">\n        <a class=\"button button-danger\" href=\"/system/reboot\">Reboot OS…</a>\n    </div>\n</section>\n");
 }
 
 fn system_title(out: &mut String, scope: &Scope<'_>) {

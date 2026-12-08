@@ -4,9 +4,11 @@
 
 use omt_common::{Error, Result, fsio, json};
 use omt_protocol::{is_valid_source_name, parse_direct_target};
+use omt_receiver_core::AudioProfile;
 
 const SOURCE_LIMIT: usize = 1024;
 const CEILING_LIMIT: usize = 256;
+const AUDIO_PROFILE_LIMIT: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceTarget {
@@ -202,4 +204,44 @@ pub fn pixel_rate(value: &str) -> u64 {
         })
         .max()
         .unwrap_or(0)
+}
+
+/// The saved audio resilience override; `Ok(None)` when none is saved.
+pub fn read_audio_profile(path: &str) -> Result<Option<AudioProfile>> {
+    let Some(root) = read_record(path, AUDIO_PROFILE_LIMIT, "saved audio resilience profile")?
+    else {
+        return Ok(None);
+    };
+    let profile = root.get("profile").and_then(json::Value::as_str);
+    let Some(profile) = profile.filter(|_| {
+        root.as_object().is_some()
+            && root.only_keys(&["schema", "profile"])
+            && schema(&root).is_some()
+    }) else {
+        return Err(Error::new(
+            "saved audio resilience profile is invalid JSON: unexpected record shape",
+        ));
+    };
+    if schema(&root) != Some(1) {
+        return Err(Error::new("saved audio resilience profile has an invalid schema"));
+    }
+    Ok(Some(AudioProfile::parse(profile)?))
+}
+
+pub fn effective_audio_profile(path: &str) -> Result<AudioProfile> {
+    Ok(read_audio_profile(path)?.unwrap_or_default())
+}
+
+/// Saves, or removes the file when `profile` is `None` or [`AudioProfile::Auto`].
+pub fn save_audio_profile(path: &str, profile: Option<AudioProfile>) -> Result<()> {
+    let Some(profile) = profile.filter(|&p| p != AudioProfile::Auto) else {
+        return fsio::remove_file_durable(path);
+    };
+    let mut out = String::from("{\"schema\":1,\"profile\":");
+    json::write_string(&mut out, profile.as_str());
+    out.push_str("}\n");
+    if out.len() > AUDIO_PROFILE_LIMIT {
+        return Err(Error::new("replacement exceeds its size limit"));
+    }
+    fsio::atomic_replace(path, out.as_bytes(), AUDIO_PROFILE_LIMIT)
 }

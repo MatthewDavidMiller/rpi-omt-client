@@ -120,10 +120,17 @@ fn main() -> ExitCode {
                 }
             }
         }
+        ["audio-profile", path] => match state::effective_audio_profile(path) {
+            Err(e) => fail(e),
+            Ok(profile) => {
+                println!("{}", profile.as_str());
+                ExitCode::SUCCESS
+            }
+        },
         [] => serve(&settings),
         _ => fail(
             "usage: omt-web [initialize | set-password | play-target PATH | video-ceiling PATH \
-             BOARD_DEFAULT]",
+             BOARD_DEFAULT | audio-profile PATH]",
         ),
     }
 }

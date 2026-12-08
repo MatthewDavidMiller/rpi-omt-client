@@ -65,6 +65,19 @@ change restarts playback. Raising the limit past the board default is allowed
 and is flagged on the page: a board that cannot decode the format drops frames
 instead of refusing it, which on the dashboard looks like a network fault.
 
+## Audio resilience
+
+`/system` also lets you choose the audio buffering profile (POST
+`/system/audio-profile` with `auto`, `low-latency`, or `high-resilience`; the
+change restarts playback):
+
+- `auto` (default): starts at low latency (~160 ms) and expands automatically
+  up to 400 ms when Wi-Fi stalls or jitter spikes occur, then drains smoothly
+  back down once the link calms down.
+- `low-latency`: fixed ~160 ms target for wired or clean Wi-Fi links.
+- `high-resilience`: deeper ~320 ms starting cushion (expanding up to 500 ms)
+  for rooms with weak or congested Wi-Fi.
+
 ## Reboot OS
 
 Open `/system`, choose Reboot OS, review `/system/reboot`, and press Confirm
@@ -247,10 +260,14 @@ receiver.
   is preserved, never overwritten. Both supported boards use the CYW43455
   (802.11ac 1x1), which negotiates VHT80 at 433 MBit/s on 5 GHz.
 - Choppy audio, or audio dropping out in short gaps: the dashboard's playing
-  detail counts the underruns. Each one is a gap, and they mean audio is
-  arriving later than HDMI consumes it. Check the link first — a support
-  bundle's `wlan0 link` section gives the PHY rate and signal, and 2.4 GHz
-  carrying 1080p video alongside the audio stream is the usual cause. The
+  detail counts the underruns (splitting true ALSA hardware XRUNs from soft
+  network starvations and naming the current adaptive buffer depth). Each one
+  means audio is arriving later than HDMI consumes it. Check the link first — a
+  support bundle's `wlan0 link` section gives the PHY rate and signal, and weak
+  or congested Wi-Fi carrying 1080p video alongside the audio stream is the
+  usual cause. Open **System → Audio resilience** to switch between `Auto
+  (adaptive)` (default, expands up to 400 ms on stalls), `Low latency` (fixed
+  ~160 ms), and `High resilience` (~320 ms base, expanding up to 500 ms). The
   bundle's ALSA playback stream state section shows the negotiated buffer,
   period, and start threshold, and whether the stream is in `XRUN`.
 - Service does not start after install: confirm Alpine loaded `linux-rpi`, then

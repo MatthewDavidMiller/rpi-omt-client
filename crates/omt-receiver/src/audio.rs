@@ -24,9 +24,11 @@
 use omt_common::Error;
 use omt_common::timefmt::now_ms;
 use omt_protocol::AUDIO_HEADER_SIZE;
+use omt_receiver_core::AudioProfile;
 use omt_sys::alsa::{self, Pcm};
 
 use crate::channel::Frame;
+use crate::plc::{Concealer, MicroResampler};
 
 /// Ring capacity, not latency: what the device may hold, so a burst off the
 /// network can be written in one go.
@@ -50,14 +52,24 @@ pub const KEEPALIVE_MS: i64 = 60;
 pub const TICKS_PER_SECOND: i64 = 10_000_000;
 const EAGAIN: i64 = 11;
 
+/// The start threshold for a chosen prefill in ms, clamped to `[period, buffer]`.
+pub fn prefill_frames_for(
+    sample_rate: i32,
+    buffer_frames: i64,
+    period_frames: i64,
+    prefill_ms: i64,
+) -> i64 {
+    let wanted = if sample_rate > 0 { i64::from(sample_rate) * prefill_ms / 1000 } else { 0 };
+    let floor = period_frames.max(1);
+    let ceiling = buffer_frames.max(floor);
+    wanted.clamp(floor, ceiling)
+}
+
 /// The start threshold: the prefill at this rate, never less than one period
 /// and never more than the ring, because a threshold outside that range is
 /// one the device can never reach.
 pub fn prefill_frames(sample_rate: i32, buffer_frames: i64, period_frames: i64) -> i64 {
-    let wanted = if sample_rate > 0 { i64::from(sample_rate) * PREFILL_MS / 1000 } else { 0 };
-    let floor = period_frames.max(1);
-    let ceiling = buffer_frames.max(floor);
-    wanted.clamp(floor, ceiling)
+    prefill_frames_for(sample_rate, buffer_frames, period_frames, PREFILL_MS)
 }
 
 pub fn target_frames(sample_rate: i32, buffer_frames: i64, start: i64) -> i64 {
@@ -147,15 +159,20 @@ struct Open {
 
 #[derive(Default)]
 pub struct AudioOutput {
+    profile: AudioProfile,
     open: Option<Open>,
     interleaved: Vec<f32>,
-    /// Underruns recovered this session. Every one is a gap the operator
-    /// heard, so it is counted and survives a reopen.
-    underruns: u64,
+    resampled: Vec<f32>,
+    concealer: Concealer,
+    resampler: MicroResampler,
+    /// True ALSA hardware underruns recovered this session.
+    xruns: u64,
+    /// Soft keep-alive starvations concealed before ALSA ran dry.
+    starvations: u64,
     /// Where the sender's timeline says the next frame starts, while the
     /// ring is continuous with it.
     next_timestamp: Option<i64>,
-    /// Frames of silence written in place of audio the sender dropped.
+    /// Frames of concealment written in place of audio the sender dropped.
     concealed: u64,
     /// Starved since the last frame was written, so a run of top-ups is
     /// counted once.
@@ -165,7 +182,9 @@ pub struct AudioOutput {
 impl std::fmt::Debug for AudioOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AudioOutput")
-            .field("underruns", &self.underruns)
+            .field("profile", &self.profile)
+            .field("xruns", &self.xruns)
+            .field("starvations", &self.starvations)
             .field("concealed", &self.concealed)
             .finish_non_exhaustive()
     }
@@ -176,12 +195,35 @@ impl AudioOutput {
         Self::default()
     }
 
+    pub fn with_profile(profile: AudioProfile) -> Self {
+        Self { profile, ..Self::default() }
+    }
+
+    /// Total audible gap episodes (hardware XRUNs plus soft starvations).
     pub fn underruns(&self) -> u64 {
-        self.underruns
+        self.xruns.saturating_add(self.starvations)
+    }
+
+    /// True ALSA hardware underruns (HDMI audio lock restarts).
+    pub fn xruns(&self) -> u64 {
+        self.xruns
+    }
+
+    /// Soft keep-alive starvation episodes absorbed without closing ALSA.
+    pub fn starvations(&self) -> u64 {
+        self.starvations
     }
 
     pub fn concealed(&self) -> u64 {
         self.concealed
+    }
+
+    /// Closes the open ALSA device (used only on unrecoverable hardware error
+    /// or worker shutdown, not on transient TCP reconnects).
+    pub fn close(&mut self) {
+        self.open = None;
+        self.next_timestamp = None;
+        self.starving = false;
     }
 
     /// Whether the device is playing and so must be fed by the worker's
@@ -191,19 +233,19 @@ impl AudioOutput {
     }
 
     /// Keeps a playing stream from running dry: below [`KEEPALIVE_MS`] it
-    /// writes a period of silence. A starvation is a gap the operator hears, so each one is counted
-    /// with the underruns; it is just no longer a restart.
-    pub fn keep_alive(&mut self) -> Result<(), Error> {
-        let Some(o) = self.open.as_mut() else { return Ok(()) };
+    /// writes a period of smooth concealment (fading out to silence). Returns
+    /// `Ok(true)` when a new starvation episode started on this call.
+    pub fn keep_alive(&mut self) -> Result<bool, Error> {
+        let Some(o) = self.open.as_mut() else { return Ok(false) };
         if !o.playing {
-            return Ok(());
+            return Ok(false);
         }
         // An underrun or suspend: the write path recovers it.
-        let Ok(avail) = u64::try_from(o.pcm.avail_update()) else { return Ok(()) };
+        let Ok(avail) = u64::try_from(o.pcm.avail_update()) else { return Ok(false) };
         let used = o.buffer_frames.saturating_sub(avail);
         let low = u64::try_from(i64::from(o.sample_rate) * KEEPALIVE_MS / 1000).unwrap_or(0);
         if used >= low {
-            return Ok(());
+            return Ok(false);
         }
         let channels = o.channels.unsigned_abs() as usize;
         let frames = usize::try_from(o.period_frames).unwrap_or(0).max(1);
@@ -214,21 +256,27 @@ impl AudioOutput {
                 .map_err(|_| Error::new("Unable to allocate bounded audio buffer"))?;
             self.interleaved.resize(required, 0.0);
         }
-        self.interleaved[..required].fill(0.0);
-        if !self.starving {
+        self.concealer.fill_gap(&mut self.interleaved[..required], frames);
+        let new_episode = !self.starving;
+        if new_episode {
             self.starving = true;
-            self.underruns = self.underruns.saturating_add(1);
+            self.starvations = self.starvations.saturating_add(1);
         }
-        // Silence has already been played across the gap; clear the expected
-        // timestamp so the next real frame does not pad a second time.
+        // Concealment has already been played across the gap; clear the
+        // expected timestamp so the next real frame does not pad a second time.
         self.next_timestamp = None;
-        self.play(0, frames, channels)
+        self.resampler.reset_phase();
+        self.play(0, frames, channels)?;
+        Ok(new_episode)
     }
 
     /// Breaks continuity with the sender's timeline, so the next frame is
-    /// not padded: the gap before it was made here, by shedding a backlog.
+    /// not padded and crossfades smoothly: the gap before it was made here,
+    /// by shedding a backlog.
     pub fn forget_timeline(&mut self) {
         self.next_timestamp = None;
+        self.concealer.mark_discontinuity();
+        self.resampler.reset_phase();
     }
 
     /// Frames queued in the ring ahead of the speaker, if the device can say.
@@ -236,6 +284,16 @@ impl AudioOutput {
         let o = self.open.as_mut()?;
         let avail = u64::try_from(o.pcm.avail_update()).ok()?;
         Some(o.buffer_frames.saturating_sub(avail))
+    }
+
+    /// Approximate audio queued in the ALSA ring, in milliseconds.
+    pub fn queued_ms(&mut self) -> u64 {
+        let Some(rate) = self.sample_rate().and_then(|r| u64::try_from(r).ok()).filter(|&r| r > 0)
+        else {
+            return 0;
+        };
+        let Some(frames) = self.queued_frames() else { return 0 };
+        frames.saturating_mul(1000) / rate
     }
 
     /// The open device's sample rate, if one is open.
@@ -262,10 +320,11 @@ impl AudioOutput {
             .configure_hw(channels.unsigned_abs(), rate.unsigned_abs(), BUFFER_US, PERIOD_US)
             .map_err(|(step, rc)| alsa_error("Unable to configure audio device", step, rc))?;
         // The device refines both sizes; the thresholds use what it chose.
-        let start = prefill_frames(
+        let start = prefill_frames_for(
             rate,
             i64::try_from(buffer).unwrap_or(i64::MAX),
             i64::try_from(period).unwrap_or(i64::MAX),
+            self.profile.prefill_ms(),
         );
         // The ring running dry stays an error the writer is told about, so
         // an underrun is counted and recovered rather than passing as
@@ -273,6 +332,8 @@ impl AudioOutput {
         pcm.configure_sw(period, start.unsigned_abs(), buffer)
             .map_err(|(step, rc)| alsa_error("Unable to configure audio timing", step, rc))?;
         let target = target_frames(rate, i64::try_from(buffer).unwrap_or(i64::MAX), start);
+        self.concealer.configure(rate, channels.unsigned_abs() as usize);
+        self.resampler.configure(channels.unsigned_abs() as usize);
         self.open = Some(Open {
             pcm,
             device: device.to_owned(),
@@ -288,9 +349,15 @@ impl AudioOutput {
         Ok(())
     }
 
-    /// Writes one frame, reopening the device if the format or device
-    /// changed.
+    /// Writes one frame at 1.0x speed, reopening the device if the format or
+    /// device changed.
     pub fn write(&mut self, frame: &Frame, device: &str) -> Result<(), Error> {
+        self.write_paced(frame, device, 1.0)
+    }
+
+    /// Writes one frame with optional micro-resampling (`speed >= 1.0`) to
+    /// smoothly drain surplus buffered latency.
+    pub fn write_paced(&mut self, frame: &Frame, device: &str, speed: f64) -> Result<(), Error> {
         let Some(h) = frame.audio else { return Err(Error::new("not an OMT audio frame")) };
         let current = self.open.as_ref().is_some_and(|o| {
             o.sample_rate == h.sample_rate && o.channels == h.channels && o.device == device
@@ -314,18 +381,35 @@ impl AudioOutput {
         let timestamp = frame.header.map(|f| f.timestamp);
         let mut silence = self.silence_frames(timestamp, h.sample_rate, samples);
         if silence > 0 {
-            self.interleaved[..required].fill(0.0);
             self.concealed =
                 self.concealed.saturating_add(u64::try_from(silence).unwrap_or(u64::MAX));
+            self.resampler.reset_phase();
             while silence > 0 {
                 let chunk = silence.min(samples);
+                self.concealer.fill_gap(&mut self.interleaved[..chunk * channels], chunk);
                 self.play(0, chunk, channels)?;
                 silence -= chunk;
             }
         }
         interleave(body, h.active_channels, samples, channels, &mut self.interleaved)?;
         self.starving = false;
-        self.play(0, samples, channels)?;
+        let out_frames = if speed > 1.000_1 {
+            let n = self.resampler.process(
+                &self.interleaved[..required],
+                samples,
+                speed,
+                &mut self.resampled,
+            );
+            std::mem::swap(&mut self.interleaved, &mut self.resampled);
+            n
+        } else {
+            self.resampler.observe_passthrough(&self.interleaved[..required], samples);
+            samples
+        };
+        if out_frames > 0 {
+            self.concealer.process_real(&mut self.interleaved[..out_frames * channels], out_frames);
+            self.play(0, out_frames, channels)?;
+        }
         self.next_timestamp = timestamp.and_then(|t| {
             end_timestamp(t, i64::try_from(samples).unwrap_or(i64::MAX), h.sample_rate)
         });
@@ -408,7 +492,7 @@ impl AudioOutput {
             o.playing = o.buffer_frames.saturating_sub(avail) >= o.start_frames;
         }
         if recovered {
-            self.underruns = self.underruns.saturating_add(1);
+            self.xruns = self.xruns.saturating_add(1);
         }
         Ok(())
     }

@@ -65,6 +65,10 @@ pub const SOCK_CLOEXEC: c_int = 0o2_000_000;
 pub const SOL_SOCKET: c_int = 1;
 pub const SO_ERROR: c_int = 4;
 pub const SO_RCVBUF: c_int = 8;
+pub const IPPROTO_IP: c_int = 0;
+pub const IP_TOS: c_int = 1;
+pub const IPPROTO_IPV6: c_int = 41;
+pub const IPV6_TCLASS: c_int = 67;
 
 pub const PROT_READ: c_int = 1;
 pub const PROT_WRITE: c_int = 2;
@@ -281,29 +285,43 @@ pub fn tcp_connect(
     receive_buffer: c_int,
     timeout_ms: u64,
 ) -> io::Result<TcpStream> {
-    let (family, raw, len): (c_int, Vec<u8>, socklen_t) = match addr {
-        SocketAddr::V4(a) => {
+    tcp_connect_with_tick(addr, receive_buffer, timeout_ms, timeout_ms.max(1), || true)
+}
+
+/// Connects non-blockingly with `SO_RCVBUF` sized before SYN, invoking
+/// `on_tick` at most every `tick_ms` while waiting for the handshake so an
+/// audio worker can keep ALSA fed without losing HDMI lock. Returning `false`
+/// from `on_tick` aborts the connect early.
+pub fn tcp_connect_with_tick(
+    addr: &SocketAddr,
+    receive_buffer: c_int,
+    timeout_ms: u64,
+    tick_ms: u64,
+    mut on_tick: impl FnMut() -> bool,
+) -> io::Result<TcpStream> {
+    let (domain, raw, len) = match addr {
+        SocketAddr::V4(v4) => {
             let sa = sockaddr_in {
                 sin_family: AF_INET as u16,
-                sin_port: a.port().to_be(),
-                sin_addr: a.ip().octets(),
+                sin_port: v4.port().to_be(),
+                sin_addr: v4.ip().octets(),
                 sin_zero: [0; 8],
             };
             (AF_INET, struct_bytes(&sa), size_of::<sockaddr_in>() as socklen_t)
         }
-        SocketAddr::V6(a) => {
+        SocketAddr::V6(v6) => {
             let sa = sockaddr_in6 {
                 sin6_family: AF_INET6 as u16,
-                sin6_port: a.port().to_be(),
-                sin6_flowinfo: a.flowinfo().to_be(),
-                sin6_addr: a.ip().octets(),
-                sin6_scope_id: a.scope_id(),
+                sin6_port: v6.port().to_be(),
+                sin6_flowinfo: v6.flowinfo().to_be(),
+                sin6_addr: v6.ip().octets(),
+                sin6_scope_id: v6.scope_id(),
             };
             (AF_INET6, struct_bytes(&sa), size_of::<sockaddr_in6>() as socklen_t)
         }
     };
-    // SAFETY: socket takes plain integers.
-    let fd = unsafe { socket(family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0) };
+    // SAFETY: valid domain and flags; failure is checked below.
+    let fd = unsafe { socket(domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -335,19 +353,24 @@ pub fn tcp_connect(
         }
         let mut fds = [pollfd { fd, events: POLLOUT, revents: 0 }];
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        let slice = tick_ms.max(1);
         loop {
+            if !on_tick() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "connection cancelled"));
+            }
             let rem_ms = deadline.saturating_duration_since(std::time::Instant::now()).as_millis();
             if rem_ms == 0 {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "connection timed out"));
             }
-            let wait = c_int::try_from(rem_ms).unwrap_or(c_int::MAX);
+            let step = rem_ms.min(u128::from(slice));
+            let wait = c_int::try_from(step).unwrap_or(c_int::MAX);
             // SAFETY: `fds` is a valid one-element array.
             let rc = unsafe { poll(fds.as_mut_ptr(), 1, wait) };
             if rc < 0 && io::Error::last_os_error().raw_os_error() == Some(EINTR) {
                 continue;
             }
             if rc == 0 {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "connection timed out"));
+                continue;
             }
             if rc < 0 {
                 return Err(io::Error::last_os_error());
@@ -368,6 +391,20 @@ pub fn tcp_connect(
         }
     }
     Ok(TcpStream::from(owned))
+}
+
+/// Best-effort DSCP marking (`0..=63`) for WMM/QoS prioritization. Ignores
+/// kernel refusals so restricted environments still connect normally.
+pub fn set_dscp(stream: &TcpStream, dscp: u8) {
+    use std::os::fd::AsRawFd;
+    let tos: c_int = c_int::from(dscp & 0x3f) << 2;
+    let fd = stream.as_raw_fd();
+    let is_v6 = stream.peer_addr().is_ok_and(|a| a.is_ipv6());
+    let (level, opt) = if is_v6 { (IPPROTO_IPV6, IPV6_TCLASS) } else { (IPPROTO_IP, IP_TOS) };
+    // SAFETY: `fd` is an open socket and `tos` is a live c_int.
+    let _ = unsafe {
+        setsockopt(fd, level, opt, (&raw const tos).cast(), size_of::<c_int>() as socklen_t)
+    };
 }
 
 fn struct_bytes<T: Copy>(value: &T) -> Vec<u8> {

@@ -98,6 +98,7 @@ dependencies = [
  "omt-common",
  "omt-crypto",
  "omt-protocol",
+ "omt-receiver-core",
  "omt-sys",
 ]
 

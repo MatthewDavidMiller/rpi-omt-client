@@ -9,7 +9,7 @@ use crate::auth::{Auth, SESSION_ID_HEX};
 use crate::diagnostics::{self, DiagnosticResult};
 use crate::http::{Handler, Request, Response};
 use crate::network;
-use crate::playback::{ActionResult, Playback, VideoLimit, clip};
+use crate::playback::{ActionResult, AudioResilience, Playback, VideoLimit, clip};
 use crate::settings::{RateLimit, Settings};
 use crate::templates_gen;
 use crate::tv::Value;
@@ -458,6 +458,19 @@ fn video_limit_value(v: VideoLimit) -> Value {
     m
 }
 
+fn audio_resilience_value(a: AudioResilience) -> Value {
+    let mut m = Value::map();
+    m.set_str("effective", a.effective.as_str());
+    m.set_str("effective_label", a.effective_label);
+    m.set_str("effective_description", a.effective_description);
+    m.set_str("error", a.error);
+    m.set_bool("overridden", a.overridden);
+    m.set_bool("is_auto", a.effective == "auto");
+    m.set_bool("is_low_latency", a.effective == "low-latency");
+    m.set_bool("is_high_resilience", a.effective == "high-resilience");
+    m
+}
+
 fn command_value(d: &DiagnosticResult) -> Value {
     let c = &d.command;
     let mut m = Value::map();
@@ -599,6 +612,10 @@ fn direct_source(r: &mut Ctx<'_, '_>) {
 
 fn video_limit_post(r: &mut Ctx<'_, '_>) {
     post_action(r, "/system", |app, f| app.playback.save_video_limit(f.field("video_limit")));
+}
+
+fn audio_profile_post(r: &mut Ctx<'_, '_>) {
+    post_action(r, "/system", |app, f| app.playback.save_audio_profile(f.field("audio_profile")));
 }
 
 fn refresh_sources(r: &mut Ctx<'_, '_>) {
@@ -781,6 +798,7 @@ fn system_get(r: &mut Ctx<'_, '_>) {
     let token = r.session_token();
     let mut ctx = r.common(true, &token, "system.system");
     ctx.set("video_limit", video_limit_value(r.app.playback.video_limit()));
+    ctx.set("audio_resilience", audio_resilience_value(r.app.playback.audio_resilience()));
     r.render("system.html", &ctx, 200);
 }
 
@@ -845,7 +863,7 @@ struct Route {
 
 /// The route table: one row per path, with its GET and POST handlers. Every
 /// path here is documented in docs/CODEBASE_REFERENCE.md or OPERATIONS.md.
-static ROUTES: [Route; 18] = [
+static ROUTES: [Route; 19] = [
     Route { path: "/login", get: Some(login_get), post: Some(login_post) },
     Route { path: "/logout", get: None, post: Some(logout) },
     Route { path: "/", get: Some(dashboard), post: None },
@@ -862,6 +880,7 @@ static ROUTES: [Route; 18] = [
     Route { path: "/diagnostics/download", get: None, post: Some(diagnostics_download) },
     Route { path: "/system", get: Some(system_get), post: None },
     Route { path: "/system/video-limit", get: None, post: Some(video_limit_post) },
+    Route { path: "/system/audio-profile", get: None, post: Some(audio_profile_post) },
     Route { path: "/system/reboot", get: Some(reboot_get), post: Some(reboot_post) },
     Route { path: "/about", get: Some(about), post: None },
 ];

@@ -68,6 +68,20 @@ printf '%s\n' '{"schema":1,"ceiling":"1280x720@30"}' \
 OMT_VIDEO_CEILING='1920x1080@60' run_start auto |
     grep -Fq '<--video-ceiling><1280x720@30>'
 
+# ─── Audio resilience profile ───────────────────────────────────────────────
+
+run_start auto | grep -Fq '<--audio-profile><auto>'
+printf '%s\n' '{"schema":1,"profile":"high-resilience"}' \
+    > "${CASE_DIR}/config/audio_profile.json"
+run_start auto | grep -Fq '<--audio-profile><high-resilience>'
+printf '%s\n' '{"schema":1,"profile":"bogus"}' \
+    > "${CASE_DIR}/config/audio_profile.json"
+if run_start auto >/dev/null 2>&1; then
+    echo "invalid saved audio profile was accepted" >&2
+    exit 1
+fi
+rm -f "${CASE_DIR}/config/audio_profile.json"
+
 # ─── No playout delay ────────────────────────────────────────────────────────
 
 # The receiver presents frames as they arrive, so the launcher passes no

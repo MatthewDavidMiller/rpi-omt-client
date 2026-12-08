@@ -30,6 +30,7 @@ pub struct Settings {
     pub source_cache_ttl_s: f64,
     pub source_target_file: String,
     pub video_ceiling_file: String,
+    pub audio_profile_file: String,
     pub board_label: String,
     pub board_video_ceiling: String,
     pub playback_status_file: String,
@@ -195,6 +196,10 @@ impl Settings {
             video_ceiling_file: value(
                 "OMT_VIDEO_CEILING_FILE",
                 &join(&config_dir, "video_ceiling.json"),
+            ),
+            audio_profile_file: value(
+                "OMT_AUDIO_PROFILE_FILE",
+                &join(&config_dir, "audio_profile.json"),
             ),
             board_label: value("OMT_BOARD_LABEL", "Raspberry Pi"),
             board_video_ceiling: value("OMT_VIDEO_CEILING", "1920x1080@60"),

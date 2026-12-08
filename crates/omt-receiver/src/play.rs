@@ -12,7 +12,7 @@ use omt_common::Error;
 use omt_common::timefmt::{now_ms, remaining_ms};
 use omt_protocol::FrameType;
 use omt_receiver_core::{
-    AudioState, Connector, PlaybackStatus, VideoCeiling, VideoState, sanitize_detail,
+    AudioProfile, AudioState, Connector, PlaybackStatus, VideoCeiling, VideoState, sanitize_detail,
 };
 
 use crate::audio::AudioOutput;
@@ -20,6 +20,7 @@ use crate::channel::{Channel, Endpoint, Recv};
 use crate::connector::{self, Hdmi};
 use crate::discovery;
 use crate::handoff::{AUDIO_BYTE_CAP, Queue, QueueKind, VIDEO_BYTE_CAP};
+use crate::plc::AdaptiveJitter;
 use crate::trace::{AudioTrace, LatencyTrace};
 use crate::video::{Present, VideoOutput};
 
@@ -48,6 +49,7 @@ pub struct PlayOptions {
     pub preference: String,
     pub retry_ms: u64,
     pub ceiling: VideoCeiling,
+    pub audio_profile: AudioProfile,
 }
 
 /// Logs the first status-publish failure in each contiguous outage, so a
@@ -115,10 +117,22 @@ pub fn describe_running(base: &str, reconnects: u64, skipped: u64, dropped: u64)
     out
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct DetailKey {
+    base: String,
+    reconnects: u64,
+    skipped: u64,
+    dropped: u64,
+    underruns: u64,
+    xruns: u64,
+    trimmed: u64,
+    target_ms: u64,
+}
+
 /// The running detail, rebuilt only when something it names changes.
 #[derive(Debug, Default)]
 pub struct RunningDetail {
-    key: Option<(String, u64, u64, u64, u64)>,
+    key: Option<DetailKey>,
     text: String,
 }
 
@@ -138,15 +152,86 @@ impl RunningDetail {
         dropped: u64,
         underruns: u64,
     ) -> &str {
-        let current = self.key.as_ref().is_some_and(|(b, r, s, d, u)| {
-            b == base && *r == reconnects && *s == skipped && *d == dropped && *u == underruns
+        let current = self.key.as_ref().is_some_and(|k| {
+            k.base == base
+                && k.reconnects == reconnects
+                && k.skipped == skipped
+                && k.dropped == dropped
+                && k.underruns == underruns
+                && k.xruns == 0
+                && k.trimmed == 0
+                && k.target_ms == 0
         });
         if !current {
             self.text = describe_running(base, reconnects, skipped, dropped);
             if underruns > 0 {
                 let _ = write!(self.text, " {underruns} audio underrun(s) in this session.");
             }
-            self.key = Some((base.to_owned(), reconnects, skipped, dropped, underruns));
+            self.key = Some(DetailKey {
+                base: base.to_owned(),
+                reconnects,
+                skipped,
+                dropped,
+                underruns,
+                xruns: 0,
+                trimmed: 0,
+                target_ms: 0,
+            });
+        }
+        &self.text
+    }
+
+    /// As [`Self::get_with_audio`], distinguishing hardware ALSA XRUNs from
+    /// soft network starvations and naming the adaptive buffer target when
+    /// audio gaps or backlog trims have occurred.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_with_audio_metrics(
+        &mut self,
+        base: &str,
+        reconnects: u64,
+        skipped: u64,
+        dropped: u64,
+        xruns: u64,
+        starvations: u64,
+        trimmed: u64,
+        target_ms: u64,
+    ) -> &str {
+        let underruns = xruns.saturating_add(starvations);
+        let current = self.key.as_ref().is_some_and(|k| {
+            k.base == base
+                && k.reconnects == reconnects
+                && k.skipped == skipped
+                && k.dropped == dropped
+                && k.underruns == underruns
+                && k.xruns == xruns
+                && k.trimmed == trimmed
+                && k.target_ms == target_ms
+        });
+        if !current {
+            self.text = describe_running(base, reconnects, skipped, dropped);
+            if underruns > 0 {
+                let _ = write!(
+                    self.text,
+                    " {underruns} audio underrun(s) ({xruns} ALSA, {starvations} network; buffer \
+                     {target_ms} ms) in this session."
+                );
+            }
+            if trimmed > 0 {
+                let _ = write!(
+                    self.text,
+                    " {trimmed} audio frame(s) trimmed for backlog in this session."
+                );
+            }
+            self.key = Some(DetailKey {
+                base: base.to_owned(),
+                reconnects,
+                skipped,
+                dropped,
+                underruns,
+                xruns,
+                trimmed,
+                target_ms,
+            });
         }
         &self.text
     }
@@ -233,9 +318,16 @@ struct AudioContext {
     device: String,
     connector: Connector,
     status: Arc<PlaybackStatus>,
+    profile: AudioProfile,
     active: AtomicBool,
-    /// The current audio session's underruns, for the video session's detail.
+    /// The current audio session's underruns (xruns + starvations), for the
+    /// video session's detail.
     underruns: AtomicU64,
+    xruns: AtomicU64,
+    starvations: AtomicU64,
+    concealed: AtomicU64,
+    trimmed: AtomicU64,
+    target_ms: AtomicU64,
     stop: &'static AtomicBool,
 }
 
@@ -245,22 +337,55 @@ impl AudioContext {
     }
 }
 
-/// One connection's worth of audio; returns why it ended.
-fn audio_session(ctx: &AudioContext, log: &mut StatusLog) -> Error {
+enum AudioSessionEnd {
+    Stopped,
+    /// Socket/network error: keep ALSA open and smoothly faded to silence
+    /// across the reconnect so HDMI does not lose audio lock.
+    Network(Error),
+    /// ALSA device error: close and reopen the PCM on the next attempt.
+    Device(Error),
+}
+
+/// One TCP connection's worth of audio; `output` and `jitter` live in
+/// [`audio_loop`] so transient network drops do not close ALSA.
+fn audio_session(
+    ctx: &AudioContext,
+    output: &mut AudioOutput,
+    jitter: &mut AdaptiveJitter,
+    log: &mut StatusLog,
+) -> AudioSessionEnd {
     let mut channel = Channel::new();
-    if let Err(e) = channel.connect(&ctx.endpoint, FrameType::Audio, now_ms() + CONNECT_TIMEOUT_MS)
-    {
-        return e;
+    let mut device_err: Option<Error> = None;
+    let connect_res = channel.connect_with_tick(
+        &ctx.endpoint,
+        FrameType::Audio,
+        now_ms() + CONNECT_TIMEOUT_MS,
+        AUDIO_FEED_MS,
+        || {
+            if let Err(e) = output.keep_alive() {
+                device_err = Some(e);
+                return false;
+            }
+            ctx.wanted()
+        },
+    );
+    if let Some(e) = device_err {
+        return AudioSessionEnd::Device(e);
     }
-    let mut output = AudioOutput::new();
-    ctx.underruns.store(0, Ordering::Relaxed);
-    let mut detail = describe_audio(0);
-    let mut reported = 0;
+    if let Err(e) = connect_res {
+        return if ctx.wanted() { AudioSessionEnd::Network(e) } else { AudioSessionEnd::Stopped };
+    }
+
+    let mut reported = output.underruns();
+    let mut detail = describe_audio(reported);
     let mut stall_at = now_ms() + MEDIA_STALL_MS;
     let mut queue = Queue::new(QueueKind::Audio, AUDIO_BYTE_CAP);
-    let mut trimmed = 0;
+    queue.set_audio_backlog_ns(jitter.backlog_cap_ns());
+    let mut trimmed = ctx.trimmed.load(Ordering::Relaxed);
     let mut trace = AudioTrace::from_env();
     while ctx.wanted() {
+        queue.set_audio_backlog_ns(jitter.backlog_cap_ns());
+        ctx.target_ms.store(jitter.target_ms(), Ordering::Relaxed);
         // Paced by the device, not the wall clock: while audio is queued and
         // the ring is full, wake once a period.
         // A playing device is also fed on time when nothing arrives, so the
@@ -280,11 +405,18 @@ fn audio_session(ctx: &AudioContext, log: &mut StatusLog) -> Error {
             true,
             &mut trimmed,
         ) {
-            Ok(true) => stall_at = now_ms() + MEDIA_STALL_MS,
-            Err(e) if !channel.connected() => return e,
+            Ok(true) => {
+                let now = now_ms();
+                stall_at = now + MEDIA_STALL_MS;
+                if let Some(ts) = queue.newest_timestamp() {
+                    jitter.on_frame_arrival(now, ts);
+                }
+            }
+            Err(e) if !channel.connected() => return AudioSessionEnd::Network(e),
             Ok(false) | Err(_) => {}
         }
         if trimmed != shed {
+            ctx.trimmed.store(trimmed, Ordering::Relaxed);
             output.forget_timeline();
         }
         // An empty queue is the steady state: what arrived is already in the
@@ -292,22 +424,43 @@ fn audio_session(ctx: &AudioContext, log: &mut StatusLog) -> Error {
         let mut written = false;
         while output.room() {
             let Some(frame) = queue.pop() else { break };
-            let result = output.write(&frame, &ctx.device);
+            let total_ms = output.queued_ms().saturating_add(queue.buffered_ms());
+            let speed = jitter.drain_speed(total_ms);
+            let prev_xruns = output.xruns();
+            let result = output.write_paced(&frame, &ctx.device, speed);
+            if output.xruns() > prev_xruns {
+                jitter.on_starvation(now_ms());
+            }
             if result.is_ok()
                 && let Some(t) = trace.as_mut()
             {
                 let queued = output.queued_frames().unwrap_or(0);
-                t.written(&frame, queued, output.sample_rate().unwrap_or(0), output.underruns());
+                t.written(
+                    &frame,
+                    queued,
+                    output.sample_rate().unwrap_or(0),
+                    output.underruns(),
+                    output.xruns(),
+                    output.starvations(),
+                    output.concealed(),
+                    trimmed,
+                    jitter.target_ms(),
+                );
             }
             queue.recycle(frame.buffer);
             if let Err(e) = result {
-                return e;
+                return AudioSessionEnd::Device(e);
             }
             written = true;
         }
-        if let Err(e) = output.keep_alive() {
-            return e;
+        match output.keep_alive() {
+            Ok(true) => jitter.on_starvation(now_ms()),
+            Ok(false) => {}
+            Err(e) => return AudioSessionEnd::Device(e),
         }
+        ctx.xruns.store(output.xruns(), Ordering::Relaxed);
+        ctx.starvations.store(output.starvations(), Ordering::Relaxed);
+        ctx.concealed.store(output.concealed(), Ordering::Relaxed);
         if output.underruns() != reported {
             reported = output.underruns();
             ctx.underruns.store(reported, Ordering::Relaxed);
@@ -317,32 +470,54 @@ fn audio_session(ctx: &AudioContext, log: &mut StatusLog) -> Error {
             log.note(ctx.status.audio(AudioState::Running, &detail, &ctx.connector));
         }
         if queue.is_empty() && now_ms() >= stall_at {
-            return Error::new(format!(
+            return AudioSessionEnd::Network(Error::new(format!(
                 "no audio frames for {} seconds on a connected socket",
                 MEDIA_STALL_MS / 1000
-            ));
+            )));
         }
     }
-    Error::new("")
+    AudioSessionEnd::Stopped
 }
 
 /// Audio runs independently of video: a failing sink degrades the session
-/// rather than ending it, and the worker retries behind a backoff.
+/// rather than ending it, and the worker retries behind a backoff while
+/// keeping ALSA fed with smooth silence across transient network drops.
 fn audio_loop(ctx: &AudioContext) {
     let mut log = StatusLog::default();
+    let mut output = AudioOutput::with_profile(ctx.profile);
+    let mut jitter = AdaptiveJitter::new(ctx.profile, now_ms());
+    ctx.target_ms.store(jitter.target_ms(), Ordering::Relaxed);
     while ctx.wanted() {
-        let failure = audio_session(ctx, &mut log);
+        let failure = match audio_session(ctx, &mut output, &mut jitter, &mut log) {
+            AudioSessionEnd::Stopped => break,
+            AudioSessionEnd::Device(e) => {
+                output.close();
+                jitter.reset_arrival();
+                e
+            }
+            AudioSessionEnd::Network(e) => {
+                jitter.reset_arrival();
+                e
+            }
+        };
         if !ctx.wanted() {
             break;
         }
         let detail = format!("Audio unavailable: {}", sanitize_detail(failure.message()));
         log.note(ctx.status.audio(AudioState::Failed, &detail, &ctx.connector));
-        // Back off before reconnecting so a dead sink cannot spin a core.
-        for _ in 0..10 {
-            if !ctx.wanted() {
-                return;
+        // Back off in AUDIO_FEED_MS slices so an open ALSA stream stays fed
+        // with silence and never drops HDMI audio lock during a brief blip.
+        let deadline = now_ms() + 1000;
+        while ctx.wanted() && now_ms() < deadline {
+            if let Err(e) = output.keep_alive() {
+                output.close();
+                let dev_detail = format!("Audio unavailable: {}", sanitize_detail(e.message()));
+                log.note(ctx.status.audio(AudioState::Failed, &dev_detail, &ctx.connector));
             }
-            thread::sleep(Duration::from_millis(100));
+            let sleep_ms = remaining_ms(deadline).min(AUDIO_FEED_MS);
+            if sleep_ms > 0 {
+                thread::sleep(Duration::from_millis(sleep_ms));
+            }
         }
     }
     log.note(ctx.status.audio(AudioState::Stopped, "", &ctx.connector));
@@ -358,6 +533,7 @@ impl AudioWorker {
         ep: &Endpoint,
         connector: &Hdmi,
         status: &Arc<PlaybackStatus>,
+        profile: AudioProfile,
         stop: &'static AtomicBool,
     ) -> Self {
         let ctx = Arc::new(AudioContext {
@@ -365,8 +541,14 @@ impl AudioWorker {
             device: connector.alsa_device.clone(),
             connector: connector.describe(),
             status: Arc::clone(status),
+            profile,
             active: AtomicBool::new(true),
             underruns: AtomicU64::new(0),
+            xruns: AtomicU64::new(0),
+            starvations: AtomicU64::new(0),
+            concealed: AtomicU64::new(0),
+            trimmed: AtomicU64::new(0),
+            target_ms: AtomicU64::new(profile.base_target_ms()),
             stop,
         });
         // Process signals stay with the main thread.
@@ -414,7 +596,7 @@ fn session(
     let mut output = VideoOutput::open(&connector.card_path, connector.id, &o.ceiling)?;
     let mut video = Channel::new();
     video.connect(&endpoint, FrameType::Video, now_ms() + CONNECT_TIMEOUT_MS)?;
-    let mut audio = AudioWorker::start(&endpoint, connector, status, stop);
+    let mut audio = AudioWorker::start(&endpoint, connector, status, o.audio_profile, stop);
     let described = connector.describe();
     log.note(status.video(VideoState::Starting, "Waiting for OMT media.", &described));
 
@@ -530,12 +712,15 @@ fn session(
                     if outcome == Present::Skipped {
                         skipped += 1;
                     }
-                    let text = running.get_with_audio(
+                    let text = running.get_with_audio_metrics(
                         output.presentation_detail(interlaced),
                         reconnects,
                         skipped,
                         dropped,
-                        audio.ctx.underruns.load(Ordering::Relaxed),
+                        audio.ctx.xruns.load(Ordering::Relaxed),
+                        audio.ctx.starvations.load(Ordering::Relaxed),
+                        audio.ctx.trimmed.load(Ordering::Relaxed),
+                        audio.ctx.target_ms.load(Ordering::Relaxed),
                     );
                     log.note(status.video(VideoState::Running, text, &described));
                 }

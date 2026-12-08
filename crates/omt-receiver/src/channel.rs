@@ -24,6 +24,9 @@ pub const MAX_ADDRESSES: usize = 16;
 pub const BODY_BUDGET_MS: u64 = 6000;
 /// Kernel receive buffer matching libomtnet NETWORK_RECEIVE_BUFFER.
 pub const RECV_BUFFER: i32 = 8 * 1024 * 1024;
+/// DSCP Expedited Forwarding (46): maps outbound audio TCP ACKs to Wi-Fi WMM
+/// AC_VO so they are not queued behind video traffic on the radio.
+pub const AUDIO_DSCP: u8 = 46;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
@@ -146,6 +149,20 @@ impl Channel {
         subscription: FrameType,
         deadline_ms: u64,
     ) -> Result<(), Error> {
+        self.connect_with_tick(ep, subscription, deadline_ms, 500, || true)
+    }
+
+    /// Connects and subscribes, calling `on_tick` at most every `tick_ms`
+    /// while waiting for TCP handshakes so an audio worker can keep ALSA fed
+    /// without losing HDMI lock.
+    pub fn connect_with_tick(
+        &mut self,
+        ep: &Endpoint,
+        subscription: FrameType,
+        deadline_ms: u64,
+        tick_ms: u64,
+        mut on_tick: impl FnMut() -> bool,
+    ) -> Result<(), Error> {
         self.close();
         let addrs = resolve(ep)?;
         if addrs.is_empty() {
@@ -157,11 +174,15 @@ impl Channel {
             if left == 0 {
                 break;
             }
-            match posix::tcp_connect(addr, RECV_BUFFER, left).and_then(|s| {
-                s.set_nodelay(true)?;
-                Ok(s)
-            }) {
+            match posix::tcp_connect_with_tick(addr, RECV_BUFFER, left, tick_ms, &mut on_tick)
+                .and_then(|s| {
+                    s.set_nodelay(true)?;
+                    Ok(s)
+                }) {
                 Ok(stream) => {
+                    if subscription == FrameType::Audio {
+                        posix::set_dscp(&stream, AUDIO_DSCP);
+                    }
                     self.stream = Some(stream);
                     break;
                 }

@@ -93,7 +93,7 @@ Public routes are `/login`, `/logout`, `/`, `/sources/select`,
 `/sources/refresh`, `/playback/restart`, `/playback/clear`,
 `/settings/network`, `/settings/direct-source`, `/diagnostics`,
 `/diagnostics/discovery`, `/diagnostics/runtime`, `/diagnostics/direct`,
-`/diagnostics/download`, `/system`, `/system/video-limit`, `/system/reboot`, and `/about`.
+`/diagnostics/download`, `/system`, `/system/video-limit`, `/system/audio-profile`, `/system/reboot`, and `/about`.
 All routes other than login require a current persistent session. Mutations
 are POST and CSRF protected.
 

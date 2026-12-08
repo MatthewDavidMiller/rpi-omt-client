@@ -5,6 +5,7 @@
 use omt_common::timefmt::{now_ms, parse_rfc3339, wall_clock};
 use omt_common::{fsio, json, proc};
 use omt_protocol::{is_valid_source_name, parse_direct_target};
+use omt_receiver_core::AudioProfile;
 
 use crate::settings::Settings;
 use crate::state::{self, SourceTarget};
@@ -76,6 +77,15 @@ pub struct VideoLimit {
     pub board_default_description: String,
     pub overridden: bool,
     pub above_board_default: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AudioResilience {
+    pub effective: String,
+    pub effective_label: String,
+    pub effective_description: String,
+    pub error: String,
+    pub overridden: bool,
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -386,6 +396,55 @@ impl Playback {
             None => "Video limit cleared".to_owned(),
             Some(c) => format!("Video limit set to {}", state::describe_video_ceiling(c)),
         };
+        let c = control(&self.settings, "restart", self.settings.control_timeout_s);
+        if c.succeeded() {
+            ActionResult::success(format!("{label} and playback restarted."))
+        } else {
+            ActionResult::failure(format!(
+                "{label}, but playback could not be restarted. {}",
+                c.failure_detail()
+            ))
+        }
+    }
+
+    pub fn audio_resilience(&self) -> AudioResilience {
+        match state::effective_audio_profile(&self.settings.audio_profile_file) {
+            Ok(profile) => AudioResilience {
+                effective: profile.as_str().to_owned(),
+                effective_label: profile.label().to_owned(),
+                effective_description: profile.description().to_owned(),
+                error: String::new(),
+                overridden: profile != AudioProfile::Auto,
+            },
+            Err(e) => {
+                let default = AudioProfile::Auto;
+                AudioResilience {
+                    effective: default.as_str().to_owned(),
+                    effective_label: default.label().to_owned(),
+                    effective_description: default.description().to_owned(),
+                    error: clip(e.to_string(), 255),
+                    overridden: false,
+                }
+            }
+        }
+    }
+
+    pub fn save_audio_profile(&mut self, value: &str) -> ActionResult {
+        let requested = value.trim();
+        if requested.len() >= 64 {
+            return ActionResult::failure(
+                "Invalid audio resilience profile. Expected auto, low-latency, or high-resilience.",
+            );
+        }
+        let profile = match AudioProfile::parse(requested) {
+            Ok(p) => p,
+            Err(e) => return ActionResult::failure(e.to_string()),
+        };
+        if let Err(e) = state::save_audio_profile(&self.settings.audio_profile_file, Some(profile))
+        {
+            return ActionResult::failure(e.to_string());
+        }
+        let label = format!("Audio resilience set to {}", profile.label());
         let c = control(&self.settings, "restart", self.settings.control_timeout_s);
         if c.succeeded() {
             ActionResult::success(format!("{label} and playback restarted."))

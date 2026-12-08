@@ -40,6 +40,29 @@
         <button type="submit" class="button">Save video limit</button>
     </form>
 </section>
+<section class="card" aria-labelledby="audio-resilience-heading">
+    <h2 id="audio-resilience-heading">Audio resilience</h2>
+    <p>Current profile: <strong>{{ audio_resilience.effective_label }}</strong>.
+       {{ audio_resilience.effective_description }}</p>
+    {% if audio_resilience.error %}
+    <p class="notice notice-warning" role="status">Saved audio profile is invalid: {{ audio_resilience.error }}</p>
+    {% endif %}
+    <form method="POST" action="/system/audio-profile">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+            <label for="audio_profile">Buffering profile</label>
+            <select id="audio_profile" name="audio_profile" aria-describedby="audio_profile_help">
+                <option value="auto"{% if audio_resilience.is_auto %} selected{% endif %}>Auto (adaptive — recommended)</option>
+                <option value="low-latency"{% if audio_resilience.is_low_latency %} selected{% endif %}>Low latency (tight lip-sync)</option>
+                <option value="high-resilience"{% if audio_resilience.is_high_resilience %} selected{% endif %}>High resilience (bad Wi-Fi)</option>
+            </select>
+            <p class="field-help" id="audio_profile_help">Auto starts at low latency (~160 ms)
+               and widens automatically up to 400 ms when Wi-Fi stalls occur. Choose High
+               resilience for rooms with weak or congested Wi-Fi.</p>
+        </div>
+        <button type="submit" class="button">Save audio profile</button>
+    </form>
+</section>
 <section class="card danger-zone" aria-labelledby="reboot-heading">
     <p class="eyebrow">Danger zone</p>
     <h2 id="reboot-heading">Reboot operating system</h2>
