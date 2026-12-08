@@ -483,6 +483,59 @@ fn enum_value(fd: i32, prop_id: u32, name: &str) -> Option<u64> {
     entries[..n].iter().find(|e| c_name(&e.name) == name.as_bytes()).map(|e| e.value)
 }
 
+/// Returns the connector's currently bound CRTC, or allocates a compatible
+/// CRTC from the connector's possible encoders when none is bound (e.g., after
+/// headless boot + HDMI hotplug, TV standby, or a prior session teardown).
+fn select_crtc(fd: i32, connector_id: u32, info: &drm::drm_mode_get_connector) -> Option<u32> {
+    if info.encoder_id != 0 {
+        let mut encoder =
+            drm::drm_mode_get_encoder { encoder_id: info.encoder_id, ..Default::default() };
+        if drm::ioctl(fd, drm::DRM_IOCTL_MODE_GETENCODER, &mut encoder).is_ok()
+            && encoder.crtc_id != 0
+        {
+            return Some(encoder.crtc_id);
+        }
+    }
+    let mut crtcs = [0_u32; 16];
+    let n_crtcs = (ds::get_crtcs(fd, &mut crtcs).ok()? as usize).min(crtcs.len());
+    let mut encoders = [0_u32; 16];
+    let n_enc =
+        (ds::get_connector_encoders(fd, connector_id, &mut encoders).ok()? as usize).min(16);
+    for &enc_id in &encoders[..n_enc] {
+        if enc_id == 0 {
+            continue;
+        }
+        let mut encoder = drm::drm_mode_get_encoder { encoder_id: enc_id, ..Default::default() };
+        if drm::ioctl(fd, drm::DRM_IOCTL_MODE_GETENCODER, &mut encoder).is_err() {
+            continue;
+        }
+        if encoder.crtc_id != 0 {
+            return Some(encoder.crtc_id);
+        }
+        for (idx, &crtc_id) in crtcs[..n_crtcs].iter().enumerate() {
+            if crtc_id != 0 && encoder.possible_crtcs & (1_u32 << idx) != 0 {
+                return Some(crtc_id);
+            }
+        }
+    }
+    None
+}
+
+/// Best-effort wake of the connector's DPMS state to ON so a display that
+/// entered standby during long idle periods lights up when a new stream starts.
+fn wake_dpms(fd: i32, connector_id: u32) {
+    if let Some((ids, _)) = find_props(fd, connector_id, drm::DRM_MODE_OBJECT_CONNECTOR, &["DPMS"])
+    {
+        let mut set = drm::drm_mode_obj_set_property {
+            value: drm::DRM_MODE_DPMS_ON,
+            prop_id: ids[0],
+            obj_id: connector_id,
+            obj_type: drm::DRM_MODE_OBJECT_CONNECTOR,
+        };
+        let _ = drm::ioctl(fd, drm::DRM_IOCTL_MODE_OBJ_SETPROPERTY, &mut set);
+    }
+}
+
 /// The primary plane that can scan YCbCr 4:2:2 out on `crtc`, and its
 /// property ids.
 fn find_yuv_plane(fd: i32, crtc: u32) -> Option<(u32, [u32; 12])> {
@@ -723,7 +776,7 @@ impl VideoOutput {
                     }
                     continue;
                 }
-                Ok(_) => {}
+                Ok(_) => return Err("DRM event stream closed unexpectedly".to_owned()),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                 Err(e) => return Err(os_detail("Unable to wait for DRM page flip", &e)),
             }
@@ -732,7 +785,11 @@ impl VideoOutput {
                 return Err("DRM page flip timed out".to_owned());
             }
             let mut fds = [pollfd { fd: self.fd(), events: POLLIN, revents: 0 }];
-            let _ = posix::poll_fds(&mut fds, i32::try_from(left).unwrap_or(i32::MAX));
+            if let Err(e) = posix::poll_fds(&mut fds, i32::try_from(left).unwrap_or(i32::MAX))
+                && e.kind() != ErrorKind::Interrupted
+            {
+                return Err(os_detail("Unable to poll DRM device", &e));
+            }
         }
     }
 
@@ -783,15 +840,9 @@ impl VideoOutput {
         if info.connection != drm::DRM_MODE_CONNECTED {
             return Present::Failed("Selected HDMI connector is unavailable".to_owned());
         }
-        let mut encoder =
-            drm::drm_mode_get_encoder { encoder_id: info.encoder_id, ..Default::default() };
-        if info.encoder_id == 0
-            || drm::ioctl(fd, drm::DRM_IOCTL_MODE_GETENCODER, &mut encoder).is_err()
-            || encoder.crtc_id == 0
-        {
+        let Some(crtc) = select_crtc(fd, self.connector_id, &info) else {
             return Present::Failed("Selected HDMI encoder is unavailable".to_owned());
-        }
-        let crtc = encoder.crtc_id;
+        };
         let shapes: Vec<ModeShape> = modes
             .iter()
             .map(|m| ModeShape {
@@ -914,8 +965,11 @@ impl VideoOutput {
                 {
                     return Present::Failed(os_detail("Unable to set DRM mode", &e));
                 }
+                wake_dpms(fd, self.connector_id);
             }
         }
+        // Ensure the connector is awake even after long-idle TV standby.
+        wake_dpms(fd, self.connector_id);
         // The modeset scanned out the first surface without a flip.
         self.cfg = Some(cfg);
         Present::Presented
@@ -1000,11 +1054,16 @@ impl VideoOutput {
             return Present::Failed("Video output is not configured".to_owned());
         };
         let queued = if c.yuv {
-            // A flip is the plane's framebuffer and nothing else.
-            let mut r = AtomicRequest::default();
-            r.object(c.plane);
-            r.prop(c.plane_fb_prop, u64::from(framebuffer));
-            r.commit(fd, drm::DRM_MODE_ATOMIC_NONBLOCK | drm::DRM_MODE_PAGE_FLIP_EVENT)
+            // A flip is the plane's framebuffer and nothing else; stack arrays
+            // avoid four Vec allocations per frame on the hot path.
+            ds::atomic_commit(
+                fd,
+                drm::DRM_MODE_ATOMIC_NONBLOCK | drm::DRM_MODE_PAGE_FLIP_EVENT,
+                &[c.plane],
+                &[1],
+                &[c.plane_fb_prop],
+                &[u64::from(framebuffer)],
+            )
         } else {
             let mut flip = drm::drm_mode_crtc_page_flip {
                 crtc_id: c.crtc,

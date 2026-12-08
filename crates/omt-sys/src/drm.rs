@@ -24,6 +24,7 @@ pub const DRM_MODE_PAGE_FLIP_EVENT: u32 = 0x01;
 pub const DRM_MODE_FLAG_INTERLACE: u32 = 1 << 4;
 pub const DRM_EVENT_FLIP_COMPLETE: u32 = 0x02;
 pub const DRM_MODE_CONNECTED: u32 = 1;
+pub const DRM_MODE_DPMS_ON: u64 = 0;
 pub const DRM_CLIENT_CAP_UNIVERSAL_PLANES: u64 = 2;
 pub const DRM_CLIENT_CAP_ATOMIC: u64 = 3;
 pub const DRM_MODE_ATOMIC_TEST_ONLY: u32 = 0x0100;
@@ -90,6 +91,15 @@ pub struct drm_mode_obj_get_properties {
     pub obj_id: u32,
     pub obj_type: u32,
     pub pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct drm_mode_obj_set_property {
+    pub value: u64,
+    pub prop_id: u32,
+    pub obj_id: u32,
+    pub obj_type: u32,
 }
 
 #[repr(C)]
@@ -295,6 +305,7 @@ const _: () = {
     assert!(size_of::<drm_mode_get_plane_res>() == 16);
     assert!(size_of::<drm_mode_get_plane>() == 32);
     assert!(size_of::<drm_mode_obj_get_properties>() == 32);
+    assert!(size_of::<drm_mode_obj_set_property>() == 24);
     assert!(size_of::<drm_mode_property_enum>() == 40);
     assert!(size_of::<drm_mode_get_property>() == 64);
     assert!(size_of::<drm_mode_create_blob>() == 16);
@@ -331,6 +342,8 @@ pub const DRM_IOCTL_MODE_ADDFB2: Request<drm_mode_fb_cmd2> =
     Request::new(iowr(0xB8, size_of::<drm_mode_fb_cmd2>()));
 pub const DRM_IOCTL_MODE_OBJ_GETPROPERTIES: u32 =
     iowr(0xB9, size_of::<drm_mode_obj_get_properties>());
+pub const DRM_IOCTL_MODE_OBJ_SETPROPERTY: Request<drm_mode_obj_set_property> =
+    Request::new(iowr(0xBA, size_of::<drm_mode_obj_set_property>()));
 pub const DRM_IOCTL_MODE_ATOMIC: u32 = iowr(0xBC, size_of::<drm_mode_atomic>());
 pub const DRM_IOCTL_MODE_CREATEPROPBLOB: u32 = iowr(0xBD, size_of::<drm_mode_create_blob>());
 pub const DRM_IOCTL_MODE_DESTROYPROPBLOB: Request<drm_mode_destroy_blob> =
@@ -366,6 +379,7 @@ impl SelfContained for drm_mode_create_dumb {}
 impl SelfContained for drm_mode_map_dumb {}
 impl SelfContained for drm_mode_destroy_dumb {}
 impl SelfContained for drm_mode_destroy_blob {}
+impl SelfContained for drm_mode_obj_set_property {}
 impl SelfContained for u32 {}
 
 /// Issues one DRM ioctl on a self-contained structure, retrying on EINTR and
@@ -439,6 +453,21 @@ pub mod safe {
         // fields are zero with zero counts.
         unsafe { ioctl_with_buffers(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut info)? };
         Ok(info)
+    }
+
+    /// The connector's possible encoder ids into `encoders`; returns how many
+    /// it reports.
+    pub fn get_connector_encoders(fd: c_int, id: u32, encoders: &mut [u32]) -> io::Result<u32> {
+        let mut info = drm_mode_get_connector {
+            connector_id: id,
+            count_encoders: count(encoders),
+            encoders_ptr: ptr(encoders),
+            ..Default::default()
+        };
+        // SAFETY: encoders_ptr/count_encoders describe `encoders`; every other
+        // pointer field is zero with a zero count.
+        unsafe { ioctl_with_buffers(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut info)? };
+        Ok(info.count_encoders)
     }
 
     /// The card's CRTC ids into `crtcs`; returns how many the card has.

@@ -273,7 +273,18 @@ pub fn unique_texts(doc: &[u8], tags: &[&str]) -> Result<Vec<Option<Vec<u8>>>, S
                     capturing = Some((i, Vec::new()));
                 }
             }
-            EventKind::Text => {
+            EventKind::Empty => {
+                if depth + 1 > MAX_DEPTH {
+                    return Err(Status::Unsupported);
+                }
+                if let Some(i) = tags.iter().position(|t| t.as_bytes() == ev.name) {
+                    if out[i].is_some() || capturing.is_some() {
+                        return Err(Status::Duplicate);
+                    }
+                    out[i] = Some(Vec::new());
+                }
+            }
+            EventKind::Text | EventKind::Cdata => {
                 if let Some((_, text)) = capturing.as_mut() {
                     text.extend_from_slice(ev.content);
                     if text.len() > MAX_DOCUMENT {

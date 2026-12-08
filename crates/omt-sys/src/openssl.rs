@@ -109,10 +109,10 @@ pub mod safe {
     /// A one-shot digest of `N` bytes; `None` unless OpenSSL produced exactly
     /// `N`.
     pub fn digest<const N: usize>(md: Md, data: &[u8]) -> Option<[u8; N]> {
-        let mut out = [0_u8; N];
+        let mut out = [0_u8; 64];
         let mut n: c_uint = 0;
-        // SAFETY: `data` is readable for its length, `out` holds N bytes,
-        // which is at least the size of every digest requested through Md.
+        // SAFETY: `data` is readable for its length; `out` holds 64 bytes,
+        // the largest digest Md names.
         let ok = unsafe {
             EVP_Digest(
                 data.as_ptr().cast(),
@@ -123,7 +123,10 @@ pub mod safe {
                 ptr::null_mut(),
             )
         };
-        (ok == 1 && n as usize == N).then_some(out)
+        if ok != 1 || n as usize != N {
+            return None;
+        }
+        out[..N].try_into().ok()
     }
 
     pub fn hmac<const N: usize>(md: Md, key: &[u8], data: &[u8]) -> Option<[u8; N]> {

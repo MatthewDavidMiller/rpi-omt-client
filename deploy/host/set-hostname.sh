@@ -36,15 +36,15 @@ IFS= read -r NEW_HOSTNAME || {
 # appliance renamed here has to stay a name the factory installer would have
 # been willing to write in the first place.
 case "${NEW_HOSTNAME}" in
-    [A-Za-z0-9]|[A-Za-z0-9][-A-Za-z0-9]*[A-Za-z0-9])
+    ''|-*|*-|*[!A-Za-z0-9-]*)
+        echo "ERROR: hostname must be a single DNS label." >&2
+        exit 1
+        ;;
+    *)
         [ "${#NEW_HOSTNAME}" -le 63 ] || {
             echo "ERROR: hostname must be at most 63 characters." >&2
             exit 1
         }
-        ;;
-    *)
-        echo "ERROR: hostname must be a single DNS label." >&2
-        exit 1
         ;;
 esac
 
@@ -84,10 +84,10 @@ hostname "${NEW_HOSTNAME}"
 # error. 127.0.1.1 rather than 127.0.0.1, so the localhost line keeps its
 # canonical name.
 if [ -f /etc/hosts ] && [ ! -L /etc/hosts ]; then
-    awk -v name="${NEW_HOSTNAME}" '
+    OMT_NEW_HOSTNAME="${NEW_HOSTNAME}" awk '
         $1 == "127.0.1.1" { next }
         { print }
-        END { printf "127.0.1.1\t%s\n", name }
+        END { printf "127.0.1.1\t%s\n", ENVIRON["OMT_NEW_HOSTNAME"] }
     ' /etc/hosts > "${SCRATCH}"
     publish /etc/hosts 0644 < "${SCRATCH}"
 fi
@@ -98,10 +98,10 @@ fi
 # effect at the next lease, which is why nothing here renews one: this script
 # very often runs over the SSH session that lease is carrying.
 if [ -f /etc/network/interfaces ] && [ ! -L /etc/network/interfaces ]; then
-    awk -v name="${NEW_HOSTNAME}" '
+    OMT_NEW_HOSTNAME="${NEW_HOSTNAME}" awk '
         $1 == "hostname" && NF == 2 {
             match($0, /^[ \t]*/)
-            printf "%shostname %s\n", substr($0, 1, RLENGTH), name
+            printf "%shostname %s\n", substr($0, 1, RLENGTH), ENVIRON["OMT_NEW_HOSTNAME"]
             next
         }
         { print }

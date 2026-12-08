@@ -247,6 +247,7 @@ impl Response {
 
 pub trait Handler {
     fn handle(&mut self, req: &Request<'_>, res: &mut Response);
+    fn tick(&mut self) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,9 +334,18 @@ impl Conn {
             self.state = State::Shutdown;
             return;
         }
+        // Release large response buffers (e.g. diagnostics ZIPs up to 48 MiB)
+        // so keep-alive connections do not pin memory across idle periods.
+        self.out.clear();
+        self.out_pos = 0;
+        if self.out.capacity() > 64 * 1024 {
+            self.out = Vec::new();
+        }
         // Keep the connection, and any pipelined bytes after this request.
         if let Some(head) = self.head.take() {
             let used = (head.head_len + head.content_length).min(self.input.len());
+            self.input[..used].fill(0);
+            std::hint::black_box(&self.input[..used]);
             self.input.drain(..used);
         }
         self.sent_continue = false;
@@ -427,6 +437,7 @@ impl Server {
                 fds.push(pollfd { fd: c.stream.socket().as_raw_fd(), events: c.want, revents: 0 });
             }
             let ready = poll_fds(&mut fds, i32::try_from(wait).unwrap_or(1000))?;
+            handler.tick();
             if ready == 0 {
                 continue;
             }
@@ -469,13 +480,18 @@ impl Server {
             IpAddr::V4(a) => a.to_string(),
             IpAddr::V6(_) => "unknown".to_owned(),
         };
+        let peer_count =
+            self.conns.iter().filter(|c| c.as_ref().is_some_and(|c| c.peer == peer)).count();
+        if peer_count >= 16 {
+            return false;
+        }
         let mut c = Conn {
             stream,
             state: State::Handshake,
             want: POLLIN,
             deadline: now_ms() + HEADER_TIMEOUT_MS,
             input: Vec::new(),
-            input_limit: MAX_HEADER_BYTES + self.max_body + 16384,
+            input_limit: MAX_HEADER_BYTES.saturating_add(self.max_body).saturating_add(16384),
             out: Vec::new(),
             out_pos: 0,
             head: None,
@@ -526,11 +542,16 @@ fn process_input(c: &mut Conn, max_body: usize, handler: &mut dyn Handler) {
             && expects_continue
             && c.input.len() < head.head_len + head.content_length
         {
-            // Interim response, written directly: it is small and the
-            // socket has just delivered data, so a short write is not
-            // expected; a failure only costs the client its 1 s wait.
-            let _ = c.stream.write(b"HTTP/1.1 100 Continue\r\n\r\n");
+            let interim = b"HTTP/1.1 100 Continue\r\n\r\n";
             c.sent_continue = true;
+            match c.stream.write(interim) {
+                Io::Done(n) if n == interim.len() => {}
+                Io::WantRead | Io::WantWrite => {}
+                _ => {
+                    c.state = State::Shutdown;
+                    return;
+                }
+            }
         }
         c.head = Some(head);
     }

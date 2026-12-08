@@ -246,6 +246,26 @@ impl Playback {
         self.cache.clear();
     }
 
+    /// Ensures the receiver is running whenever a source target is configured.
+    /// Called periodically by the web server loop so an unexpected receiver
+    /// exit (e.g. during a multi-day idle period) recovers automatically.
+    pub fn supervise_receiver(&self) {
+        if !matches!(state::read_source(&self.settings.source_target_file), Ok(Some(_))) {
+            return;
+        }
+        let status = control(&self.settings, "status", 5.0);
+        if status.returncode == Some(3) {
+            eprintln!("omt-web watchdog: receiver stopped unexpectedly; restarting");
+            let started = control(&self.settings, "start", self.settings.control_timeout_s);
+            if !started.succeeded() {
+                eprintln!(
+                    "omt-web watchdog: receiver restart failed: {}",
+                    started.failure_detail()
+                );
+            }
+        }
+    }
+
     fn save_and_restart(&mut self, target: &SourceTarget, label: &str) -> ActionResult {
         if let Err(e) = state::save_source(&self.settings.source_target_file, Some(target)) {
             return ActionResult::failure(e.to_string());

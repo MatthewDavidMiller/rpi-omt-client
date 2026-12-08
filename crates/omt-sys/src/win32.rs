@@ -164,6 +164,7 @@ unsafe extern "system" {
     fn CertOpenSystemStoreW(provider: usize, name: *const u16) -> HANDLE;
     fn CertEnumCertificatesInStore(store: HANDLE, prev: *const CERT_CONTEXT)
     -> *const CERT_CONTEXT;
+    fn CertFreeCertificateContext(cert: *const CERT_CONTEXT) -> BOOL;
     fn CertCloseStore(store: HANDLE, flags: DWORD) -> BOOL;
 }
 
@@ -230,23 +231,41 @@ pub fn fill_random(buf: &mut [u8]) -> io::Result<()> {
 
 /// Calls `each` with every certificate in the machine's ROOT store, as DER.
 pub fn for_each_root_certificate(mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    struct StoreGuard {
+        store: HANDLE,
+        cert: *const CERT_CONTEXT,
+    }
+    impl Drop for StoreGuard {
+        fn drop(&mut self) {
+            if !self.cert.is_null() {
+                // SAFETY: `self.cert` is the active context from `self.store`.
+                unsafe {
+                    CertFreeCertificateContext(self.cert);
+                }
+            }
+            // SAFETY: `self.store` is an open store handle, closed once.
+            unsafe {
+                CertCloseStore(self.store, 0);
+            }
+        }
+    }
     let name = wide("ROOT").unwrap_or_default();
     // SAFETY: `name` is a NUL-terminated UTF-16 string.
     let raw = unsafe { CertOpenSystemStoreW(0, name.as_ptr()) };
     if raw.is_null() {
         return Err(last_error());
     }
-    let mut cert: *const CERT_CONTEXT = std::ptr::null();
+    let mut guard = StoreGuard { store: raw, cert: std::ptr::null() };
     loop {
-        // SAFETY: `raw` is an open store and `cert` is null or the previous
-        // context it returned, which this call releases.
-        cert = unsafe { CertEnumCertificatesInStore(raw, cert) };
-        if cert.is_null() {
+        // SAFETY: `guard.store` is an open store and `guard.cert` is null or
+        // the previous context it returned, which this call releases.
+        guard.cert = unsafe { CertEnumCertificatesInStore(guard.store, guard.cert) };
+        if guard.cert.is_null() {
             break;
         }
         // SAFETY: a non-null context from the store is valid until the next
         // enumeration call.
-        let context = unsafe { &*cert };
+        let context = unsafe { &*guard.cert };
         if context.pbCertEncoded.is_null() {
             continue;
         }
@@ -255,11 +274,6 @@ pub fn for_each_root_certificate(mut each: impl FnMut(&[u8])) -> io::Result<()> 
             std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize)
         };
         each(der);
-    }
-    // SAFETY: the store is open and the enumeration has released its last
-    // context.
-    unsafe {
-        CertCloseStore(raw, 0);
     }
     Ok(())
 }
@@ -391,22 +405,25 @@ fn write_console(h: HANDLE, text: &[u16]) {
 /// Prompts on the console and reads one line with echo off. `Ok(None)` when
 /// the line is longer than `limit` bytes. The line ending is removed.
 pub fn read_secret_line(prompt: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    const ENABLE_PROCESSED_INPUT: DWORD = 1;
+    const ENABLE_LINE_INPUT: DWORD = 2;
+    const ENABLE_ECHO_INPUT: DWORD = 4;
     let input = open_console("CONIN$").ok_or_else(last_error)?;
     let output = open_console("CONOUT$").ok_or_else(last_error)?;
     let mut mode: DWORD = 0;
     // SAFETY: `input` is an open console handle; `mode` receives its mode.
-    let restore = unsafe { GetConsoleMode(input.0, &raw mut mode) } != 0;
-    if restore {
-        const ENABLE_PROCESSED_INPUT: DWORD = 1;
-        const ENABLE_LINE_INPUT: DWORD = 2;
-        const ENABLE_ECHO_INPUT: DWORD = 4;
-        // SAFETY: as above.
-        unsafe {
-            SetConsoleMode(
-                input.0,
-                (mode | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT) & !ENABLE_ECHO_INPUT,
-            );
-        }
+    if unsafe { GetConsoleMode(input.0, &raw mut mode) } == 0 {
+        return Err(last_error());
+    }
+    // SAFETY: as above.
+    if unsafe {
+        SetConsoleMode(
+            input.0,
+            (mode | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT) & !ENABLE_ECHO_INPUT,
+        )
+    } == 0
+    {
+        return Err(last_error());
     }
     let prompt: Vec<u16> = prompt.encode_utf16().collect();
     write_console(output.0, &prompt);
@@ -416,22 +433,28 @@ pub fn read_secret_line(prompt: &str, limit: usize) -> io::Result<Option<Vec<u8>
     let ok = unsafe {
         ReadConsoleW(input.0, buffer.as_mut_ptr(), 4096, &raw mut got, std::ptr::null_mut())
     } != 0;
+    let read_err = (!ok).then(last_error);
     let mut n = (got as usize).min(buffer.len());
     while n > 0 && (buffer[n - 1] == u16::from(b'\n') || buffer[n - 1] == u16::from(b'\r')) {
         n -= 1;
     }
-    let line = String::from_utf16_lossy(&buffer[..n]).into_bytes();
+    let mut line = String::from_utf16_lossy(&buffer[..n]).into_bytes();
     buffer.fill(0);
     std::hint::black_box(&buffer);
-    if restore {
-        // SAFETY: restores the mode read above.
-        unsafe {
-            SetConsoleMode(input.0, mode);
-        }
+    // SAFETY: restores the mode read above.
+    unsafe {
+        SetConsoleMode(input.0, mode);
     }
     write_console(output.0, &[u16::from(b'\r'), u16::from(b'\n')]);
-    if !ok {
-        return Err(last_error());
+    if let Some(err) = read_err {
+        line.fill(0);
+        std::hint::black_box(&line);
+        return Err(err);
     }
-    Ok((line.len() <= limit).then_some(line))
+    if line.len() > limit {
+        line.fill(0);
+        std::hint::black_box(&line);
+        return Ok(None);
+    }
+    Ok(Some(line))
 }

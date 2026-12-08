@@ -627,9 +627,10 @@ impl App {
                 self.push_log("-- finished successfully --");
                 if self.switch_to_pi_after_job {
                     self.set_field(Field::User, "pi");
-                    let pi = self.field(Field::OsPiPassword).to_owned();
+                    let mut pi = self.field(Field::OsPiPassword).to_owned();
                     self.set_field(Field::Password, &pi);
                     self.set_field(Field::SudoPassword, &pi);
+                    omt_common::buf::wipe_string(&mut pi);
                     self.push_log(
                         "Connection updated to user pi. Deploy next; the Alpine root password \
                          installs sudo on first deploy.",

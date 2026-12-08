@@ -167,3 +167,28 @@ host_cmdline_memory_cgroup() {
     [[ "${enable_seen}" == true ]] || updated+=("cgroup_enable=memory")
     printf '%s\n' "${updated[*]}"
 }
+
+# Print the kernel command line with VT console blanking disabled so a display
+# sitting idle for days does not blank out before a new OMT stream starts.
+host_cmdline_consoleblank() {
+    local current="$1"
+    local token
+    local -a tokens=() updated=()
+    local seen=false
+
+    read -r -a tokens <<< "${current}"
+    for token in "${tokens[@]}"; do
+        case "${token}" in
+            consoleblank=0)
+                if [[ "${seen}" == false ]]; then
+                    seen=true
+                    updated+=("${token}")
+                fi
+                ;;
+            consoleblank=*) continue ;;
+            *) updated+=("${token}") ;;
+        esac
+    done
+    [[ "${seen}" == true ]] || updated+=("consoleblank=0")
+    printf '%s\n' "${updated[*]}"
+}

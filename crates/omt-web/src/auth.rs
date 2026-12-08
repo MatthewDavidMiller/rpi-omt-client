@@ -416,7 +416,7 @@ pub fn replace_password(s: &Settings, password: &str) -> Result<()> {
 /// Creates the Web secret and, when no password is set, a random one, which
 /// is returned (`None` when a password already existed).
 pub fn initialize(s: &Settings) -> Result<Option<String>> {
-    fsio::mkdir_all(&s.config_dir, 0o777)?;
+    fsio::mkdir_all(&s.config_dir, 0o700)?;
     let secret_path = format!("{}/web_secret", s.config_dir);
     let legacy_path = format!("{}/flask_secret", s.config_dir);
     if read_trimmed(&secret_path, SECRET_LIMIT)?.is_none() {

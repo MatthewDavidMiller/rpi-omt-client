@@ -129,7 +129,10 @@ pub type StepError = (&'static str, c_int);
 
 /// An open playback PCM, dropped and closed on drop.
 #[derive(Debug)]
-pub struct Pcm(*mut snd_pcm_t);
+pub struct Pcm {
+    raw: *mut snd_pcm_t,
+    channels: Option<usize>,
+}
 
 // SAFETY: the handle is owned exclusively; alsa-lib allows using a PCM from
 // one thread at a time, which `&mut self` enforces.
@@ -166,7 +169,7 @@ impl Pcm {
         let rc = unsafe {
             snd_pcm_open(&raw mut pcm, name.as_ptr(), SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK)
         };
-        if rc < 0 { Err(rc) } else { Ok(Self(pcm)) }
+        if rc < 0 { Err(rc) } else { Ok(Self { raw: pcm, channels: None }) }
     }
 
     /// Hardware parameters: interleaved float at `rate` (nearest) with
@@ -183,7 +186,7 @@ impl Pcm {
         // SAFETY: `raw` is a valid out-pointer.
         check("snd_pcm_hw_params_malloc", unsafe { snd_pcm_hw_params_malloc(&raw mut raw) })?;
         let hw = HwParams(raw);
-        let (pcm, p) = (self.0, hw.0);
+        let (pcm, p) = (self.raw, hw.0);
         let (mut urate, mut buffer, mut period, mut dir) = (rate, buffer_us, period_us, 0);
         // SAFETY: `pcm` is an open PCM, `p` a live hw_params, and every
         // out-pointer in the calls below is a live local.
@@ -225,6 +228,7 @@ impl Pcm {
         check("snd_pcm_hw_params_get_period_size", unsafe {
             snd_pcm_hw_params_get_period_size(p, &raw mut period_frames, &raw mut dir)
         })?;
+        self.channels = usize::try_from(channels).ok().filter(|&c| c > 0);
         Ok((buffer_frames, period_frames))
     }
 
@@ -239,7 +243,7 @@ impl Pcm {
         // SAFETY: `raw` is a valid out-pointer.
         check("snd_pcm_sw_params_malloc", unsafe { snd_pcm_sw_params_malloc(&raw mut raw) })?;
         let sw = SwParams(raw);
-        let (pcm, p) = (self.0, sw.0);
+        let (pcm, p) = (self.raw, sw.0);
         // SAFETY: `pcm` is an open PCM and `p` a live sw_params, here and
         // in the calls below.
         check("snd_pcm_sw_params_current", unsafe { snd_pcm_sw_params_current(pcm, p) })?;
@@ -261,28 +265,32 @@ impl Pcm {
 
     pub fn avail_update(&mut self) -> snd_pcm_sframes_t {
         // SAFETY: the PCM is open.
-        unsafe { snd_pcm_avail_update(self.0) }
+        unsafe { snd_pcm_avail_update(self.raw) }
     }
 
     /// Writes whole frames of `channels` interleaved samples from `samples`.
+    /// `channels` must match the channel count configured by `configure_hw`.
     pub fn writei(&mut self, samples: &[f32], channels: usize) -> snd_pcm_sframes_t {
-        if channels == 0 {
-            return 0;
+        let Some(configured) = self.channels else {
+            return -22;
+        };
+        if channels == 0 || channels != configured {
+            return -22;
         }
-        let frames = (samples.len() / channels) as snd_pcm_uframes_t;
-        // SAFETY: `samples` holds at least frames * channels floats, which
-        // is what the PCM's configured format reads.
-        unsafe { snd_pcm_writei(self.0, samples.as_ptr().cast(), frames) }
+        let frames = (samples.len() / configured) as snd_pcm_uframes_t;
+        // SAFETY: `samples` holds at least frames * configured floats, which
+        // matches the PCM's configured channel count.
+        unsafe { snd_pcm_writei(self.raw, samples.as_ptr().cast(), frames) }
     }
 
     pub fn wait(&mut self, timeout_ms: c_int) -> c_int {
         // SAFETY: the PCM is open.
-        unsafe { snd_pcm_wait(self.0, timeout_ms) }
+        unsafe { snd_pcm_wait(self.raw, timeout_ms) }
     }
 
     pub fn recover(&mut self, err: c_int) -> c_int {
         // SAFETY: the PCM is open.
-        unsafe { snd_pcm_recover(self.0, err, 1) }
+        unsafe { snd_pcm_recover(self.raw, err, 1) }
     }
 }
 
@@ -290,11 +298,11 @@ impl Drop for Pcm {
     fn drop(&mut self) {
         // SAFETY: the PCM is open and closed exactly once here.
         unsafe {
-            snd_pcm_drop(self.0);
+            snd_pcm_drop(self.raw);
         }
         // SAFETY: as above.
         unsafe {
-            snd_pcm_close(self.0);
+            snd_pcm_close(self.raw);
         }
     }
 }

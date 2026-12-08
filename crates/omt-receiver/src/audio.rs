@@ -219,6 +219,9 @@ impl AudioOutput {
             self.starving = true;
             self.underruns = self.underruns.saturating_add(1);
         }
+        // Silence has already been played across the gap; clear the expected
+        // timestamp so the next real frame does not pad a second time.
+        self.next_timestamp = None;
         self.play(0, frames, channels)
     }
 
@@ -334,6 +337,9 @@ impl AudioOutput {
     /// none: the underrun spent that time, and padding it again would only
     /// add latency.
     fn silence_frames(&mut self, timestamp: Option<i64>, rate: i32, samples: usize) -> usize {
+        if self.starving {
+            return 0;
+        }
         let (Some(expected), Some(timestamp), Some(o)) =
             (self.next_timestamp, timestamp, self.open.as_mut())
         else {
@@ -379,6 +385,12 @@ impl AudioOutput {
                 // failure means the sink is gone. Recovery re-prepares the
                 // device, so the start threshold rebuilds the cushion before
                 // it plays.
+                if recovered {
+                    return Err(Error::new(format!(
+                        "Unable to write audio after recovery: ALSA error '{}'",
+                        alsa::strerror(i32::try_from(written).unwrap_or(i32::MIN))
+                    )));
+                }
                 let rc = o.pcm.recover(i32::try_from(written).unwrap_or(i32::MIN));
                 if rc < 0 {
                     return Err(Error::new(format!(
@@ -388,7 +400,6 @@ impl AudioOutput {
                 }
                 recovered = true;
                 o.playing = false;
-                stall(&mut o.pcm, &mut stalled_since)?;
             }
         }
         if !o.playing

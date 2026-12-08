@@ -410,6 +410,7 @@ impl Parser<'_> {
         let close = if object { b'}' } else { b']' };
         let mut items = Vec::new();
         let mut members: Vec<(String, Value)> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         self.skip_ws();
         if self.peek() == Some(close) {
             self.pos += 1;
@@ -425,7 +426,7 @@ impl Parser<'_> {
                 }
                 self.pos += 1;
                 let key = self.string()?;
-                if members.iter().any(|(k, _)| *k == key) {
+                if !seen.insert(key.clone()) {
                     return Err(ParseError("duplicate JSON key"));
                 }
                 self.skip_ws();

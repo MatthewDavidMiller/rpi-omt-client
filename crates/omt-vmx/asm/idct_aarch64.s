@@ -148,17 +148,13 @@ vmx_function vmx_idct_neon
         ld2     {v18.8h, v19.8h}, [x10], #32
         rows    3, 5
         b       3f
-2:      /* Rows 4-7 are zero; rows 0..rows-1 each get their own pass. */
+2:      /* Rows 4-7 are zero; rows is 3 or 4 (rows <= 2 took label 4). */
         ld2     {v16.8h, v17.8h}, [x10], #32    // vmx_tab_i_04
         ld2     {v18.8h, v19.8h}, [x10], #32
         row     0
-        cmp     w5, #2
-        b.lo    3f
         ld2     {v16.8h, v17.8h}, [x10], #32    // vmx_tab_i_17
         ld2     {v18.8h, v19.8h}, [x10], #32
         row     1
-        cmp     w5, #3
-        b.lo    3f
         ld2     {v16.8h, v17.8h}, [x10], #32    // vmx_tab_i_26
         ld2     {v18.8h, v19.8h}, [x10], #32
         row     2

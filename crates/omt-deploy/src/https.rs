@@ -224,11 +224,12 @@ fn request_once(
 
 fn exchange(c: &mut Conn<'_>, u: &UrlParts, limit: usize) -> Result<Reply> {
     c.handshake()?;
+    let host_header = if u.port == 443 { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
     let req = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: rpi-omt-deploy/{}\r\nAccept: */*\r\n\
          Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
         u.path,
-        u.host,
+        host_header,
         omt_common::VERSION
     );
     c.write_all(req.as_bytes())?;
@@ -276,6 +277,9 @@ fn exchange(c: &mut Conn<'_>, u: &UrlParts, limit: usize) -> Result<Reply> {
         None => None,
     };
     if length.is_some_and(|l| l > limit as u64) {
+        return Err(too_large(limit));
+    }
+    if rest.len() > limit {
         return Err(too_large(limit));
     }
     body.extend_from_slice(&rest);

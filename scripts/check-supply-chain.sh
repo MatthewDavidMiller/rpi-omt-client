@@ -25,8 +25,8 @@ ALLOWED_LIBRARY='^(ssl|crypto|asound|pthread|kernel32|ws2_32|bcrypt|crypt32|gdi3
 echo "Checking that crates link only platform and OpenSSL libraries..."
 libraries="$(
     {
-        grep -rhoE '#\[link\(name = "[^"]+"' crates --include='*.rs' | sed 's/.*"\(.*\)"/\1/'
-        grep -rhoE 'rustc-link-lib=([a-z-]+=|\{kind\}=)?[A-Za-z0-9_]+"' crates --include='*.rs' |
+        grep -rhoE '#\[link\([^)]*name = "[^"]+"' crates --include='*.rs' | sed 's/.*"\(.*\)"/\1/'
+        grep -rhoE 'rustc-link-lib=([a-z-]+=|\{kind\}=)?[A-Za-z0-9_-]+"' crates --include='*.rs' |
             sed 's/.*=//; s/"$//'
         # A build script that links a list names it in a `for lib in [...]` loop.
         grep -rhoE 'for lib in \[[^]]*\]' crates --include='build.rs' | grep -oE '"[^"]+"' | tr -d '"'

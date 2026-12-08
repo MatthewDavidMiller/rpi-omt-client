@@ -541,13 +541,13 @@ pub fn run(t: &mut Transport<'_>, server_kexinit_received: bool) -> Result<()> {
     };
     let result: Result<()> = (|| {
         t.send(&[msg::NEWKEYS])?;
-        if t.strict_kex {
+        if t.strict_kex && !t.first_kex_done {
             t.send_seq = 0;
         }
         t.send = PacketCipher::init(cs, mcs, &key_cs, &iv_cs, &mk_cs, true)
             .ok_or_else(|| Error::new("cipher initialization failed"))?;
         expect(t, msg::NEWKEYS, deadline)?;
-        if t.strict_kex {
+        if t.strict_kex && !t.first_kex_done {
             t.recv_seq = 0;
         }
         t.recv = PacketCipher::init(sc, msc, &key_sc, &iv_sc, &mk_sc, false)

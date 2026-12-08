@@ -498,7 +498,11 @@ pub fn prompt_secret(prompt: &str) -> Result<String> {
             if bytes.last() == Some(&b'\r') {
                 bytes.pop();
             }
-            String::from_utf8(bytes).map_err(|_| Error::new("password input is not UTF-8"))
+            String::from_utf8(bytes).map_err(|e| {
+                let mut raw = e.into_bytes();
+                omt_common::buf::wipe_vec(&mut raw);
+                Error::new("password input is not UTF-8")
+            })
         }
         Ok(None) => Err(Error::new("password input is too long")),
         Err(e) => Err(os_error("cannot open the terminal for a password prompt", &e)),

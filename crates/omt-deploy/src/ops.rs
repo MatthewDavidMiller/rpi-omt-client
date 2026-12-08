@@ -101,7 +101,7 @@ pub const WIFI_SCRIPT: &str = concat!(
     "case \"$network_id\" in ''|*[!0-9]*) echo 'Unable to allocate Wi-Fi profile' >&2; exit 13;; esac\n",
     "wpa_cli -i \"$iface\" set_network \"$network_id\" ssid \"$ssid_hex\" | grep -Fxq OK\n",
     "wpa_cli -i \"$iface\" set_network \"$network_id\" key_mgmt WPA-PSK | grep -Fxq OK\n",
-    "wpa_cli -i \"$iface\" set_network \"$network_id\" psk \"$wifi_password\" | grep -Fxq OK\n",
+    "printf 'set_network %s psk %s\\nquit\\n' \"$network_id\" \"$wifi_password\" | wpa_cli -i \"$iface\" | grep -Fq OK\n",
     "wpa_cli -i \"$iface\" set_network \"$network_id\" freq_list \"",
     wifi_freq_list!(),
     "\" | grep -Fxq OK\n",
@@ -683,7 +683,12 @@ fn ensure_host_bootstrapped(
         let input = sudo_input_owned(c);
         s.run(&command, &input.0, cancel)?
     };
-    require_success(&r, "Alpine bootstrap")
+    if !r.success() {
+        let [s0, s1, s2] = connection_secrets(c);
+        let secrets = [s0, s1, s2, c.bootstrap_root_password.text()];
+        return Err(fail_with_detail("Alpine bootstrap failed", &redact(&r.combined(), &secrets)));
+    }
+    Ok(())
 }
 
 fn password_connection(
@@ -903,9 +908,11 @@ pub fn change_web_password(
     input.0.push(b'\n');
     let r = s.run(&command, &input.0, cancel)?;
     if !r.success() {
+        let [s0, s1, s2] = connection_secrets(c);
+        let secrets = [s0, s1, s2, password.text()];
         return Err(fail_with_detail(
             "Web GUI password change failed",
-            &redact(&r.combined(), &[password.text()]),
+            &redact(&r.combined(), &secrets),
         ));
     }
     report(p, "Web GUI password changed. Existing Web sessions were revoked.");

@@ -82,7 +82,8 @@ pub(crate) fn idct(
     rows: u8,
 ) {
     // The kernel writes eight bytes on each of eight rows.
-    assert!(stride >= 8 && dst.len() >= 7 * stride + 8, "IDCT destination too small");
+    let need = stride.checked_mul(7).and_then(|n| n.checked_add(8));
+    assert!(stride >= 8 && need.is_some_and(|n| dst.len() >= n), "IDCT destination too small");
     // SAFETY: block and matrix are 64 entries each, dst holds every byte the
     // kernel stores (checked above), and rows is 1..=8 by construction
     // (crate::tables::ROWS_USED); the kernel touches no other memory.

@@ -164,14 +164,14 @@ fn fair_sample_deadline(deadline: u64, reserve_other: bool) -> u64 {
 fn measure(ep: &Endpoint, deadline: u64, m: &mut Measurement, error: &mut Option<Error>) {
     let mut video = Channel::new();
     let mut audio = Channel::new();
-    let video_connected = match video.connect(ep, FrameType::Video, deadline) {
+    let mut video_connected = match video.connect(ep, FrameType::Video, deadline) {
         Ok(()) => true,
         Err(e) => {
             *error = Some(e);
             false
         }
     };
-    let audio_connected = match audio.connect(ep, FrameType::Audio, deadline) {
+    let mut audio_connected = match audio.connect(ep, FrameType::Audio, deadline) {
         Ok(()) => true,
         Err(e) => {
             *error = Some(e);
@@ -180,24 +180,28 @@ fn measure(ep: &Endpoint, deadline: u64, m: &mut Measurement, error: &mut Option
     };
     while now_ms() < deadline && !(m.video && m.audio) {
         let video_deadline = fair_sample_deadline(deadline, !m.audio && audio_connected);
-        if !m.video
-            && video_connected
-            && sample(&mut video, FrameType::Video, video_deadline, error)
-            && let Some(v) = video.frame.video
-        {
-            m.video = true;
-            m.width = v.width;
-            m.height = v.height;
-            m.frame_rate = f64::from(v.frame_rate_n) / f64::from(v.frame_rate_d);
+        if !m.video && video_connected {
+            if sample(&mut video, FrameType::Video, video_deadline, error)
+                && let Some(v) = video.frame.video
+            {
+                m.video = true;
+                m.width = v.width;
+                m.height = v.height;
+                m.frame_rate = f64::from(v.frame_rate_n) / f64::from(v.frame_rate_d);
+            } else if !video.connected() {
+                video_connected = false;
+            }
         }
-        if !m.audio
-            && audio_connected
-            && sample(&mut audio, FrameType::Audio, deadline, error)
-            && let Some(a) = audio.frame.audio
-        {
-            m.audio = true;
-            m.channels = a.channels;
-            m.sample_rate = a.sample_rate;
+        if !m.audio && audio_connected {
+            if sample(&mut audio, FrameType::Audio, deadline, error)
+                && let Some(a) = audio.frame.audio
+            {
+                m.audio = true;
+                m.channels = a.channels;
+                m.sample_rate = a.sample_rate;
+            } else if !audio.connected() {
+                audio_connected = false;
+            }
         }
         if !video_connected && !audio_connected {
             break;

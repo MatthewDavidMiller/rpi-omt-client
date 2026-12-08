@@ -993,6 +993,7 @@ UPDATED_CMDLINE="$(host_hdmi_cmdline_line "${cmdline_lines[0]}" \
     exit 1
 }
 UPDATED_CMDLINE="$(host_cmdline_memory_cgroup "${UPDATED_CMDLINE}")"
+UPDATED_CMDLINE="$(host_cmdline_consoleblank "${UPDATED_CMDLINE}")"
 if [[ "${UPDATED_CMDLINE}" != "${cmdline_lines[0]}" ]]; then
     CMDLINE_TMP="$(mktemp "${CMDLINE_FILE}.omt-client.XXXXXX")"
     printf '%s\n' "${UPDATED_CMDLINE}" > "${CMDLINE_TMP}"
@@ -1045,7 +1046,7 @@ table inet filter {
     }
 }
 EOF
-if ! grep -Fq 'include "/etc/nftables.d/*.nft"' /etc/nftables.nft; then
+if ! grep -Eq '^[[:space:]]*include[[:space:]]+"/etc/nftables\.d/\*\.nft"' /etc/nftables.nft; then
     printf '\ninclude "/etc/nftables.d/*.nft"\n' >> /etc/nftables.nft
 fi
 nft -c -f /etc/nftables.nft
