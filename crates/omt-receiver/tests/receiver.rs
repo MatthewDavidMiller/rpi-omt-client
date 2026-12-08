@@ -766,6 +766,106 @@ fn audio_contract() {
     assert!(out[32] == 0.0 && out[0] == 1.0 && out[31] == 1.0);
 }
 
+#[test]
+fn audio_resilience_primitives() {
+    use omt_receiver::plc::{AdaptiveJitter, CALM_WINDOW_MS, Concealer, MicroResampler};
+    use omt_receiver_core::AudioProfile;
+
+    // 1. AudioProfile parsing and bounds
+    assert_eq!(AudioProfile::parse("auto").unwrap(), AudioProfile::Auto);
+    assert_eq!(AudioProfile::parse("low-latency").unwrap(), AudioProfile::LowLatency);
+    assert_eq!(AudioProfile::parse("high-resilience").unwrap(), AudioProfile::HighResilience);
+    assert!(AudioProfile::parse("invalid").is_err());
+
+    // 2. Concealer: zero discontinuity on gap entry, decays to 0, smooth fade-in on resume
+    let mut concealer = Concealer::new();
+    concealer.configure(48_000, 2);
+    let mut real = vec![0.0_f32; 960 * 2];
+    for i in 0..960 {
+        #[allow(clippy::cast_precision_loss)]
+        let v = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 48_000.0).sin() * 0.5;
+        real[i * 2] = v;
+        real[i * 2 + 1] = -v;
+    }
+    concealer.process_real(&mut real, 960);
+    let last_l = real[(959) * 2];
+    let last_r = real[(959) * 2 + 1];
+
+    // 60 ms gap (2880 frames > 40 ms decay)
+    let mut gap = vec![0.0_f32; 2880 * 2];
+    concealer.fill_gap(&mut gap, 2880);
+    assert!(concealer.is_concealing());
+    // Boundary at frame 0 matches last real sample (no hard click).
+    assert!((gap[0] - last_l).abs() < 1e-4, "gap start L jumped: {} vs {}", gap[0], last_l);
+    assert!((gap[1] - last_r).abs() < 1e-4, "gap start R jumped: {} vs {}", gap[1], last_r);
+    // Past 40 ms decay (1920 frames), output is pure silence.
+    assert!(gap[2000 * 2..].iter().all(|&s| s == 0.0));
+
+    // Resume into a non-zero constant waveform: must crossfade smoothly from 0.0.
+    let mut resume = vec![0.5_f32; 960 * 2];
+    concealer.process_real(&mut resume, 960);
+    assert!(!concealer.is_concealing());
+    assert!(resume[0].abs() < 0.05, "resume did not fade in: {}", resume[0]);
+    assert!((resume[959 * 2] - 0.5).abs() < 1e-5);
+
+    // 3. AdaptiveJitter: Auto expands on starvation & jitter, recovers after calm window.
+    let mut auto = AdaptiveJitter::new(AudioProfile::Auto, 0);
+    assert_eq!(auto.target_ms(), 160);
+    auto.on_starvation(1000);
+    assert_eq!(auto.target_ms(), 220);
+    for _ in 0..10 {
+        auto.on_starvation(2000);
+    }
+    assert_eq!(auto.target_ms(), 400);
+    assert!((auto.drain_speed(420) - 1.0).abs() < f64::EPSILON);
+    assert!(auto.drain_speed(500) > 1.0);
+    // Calm window steps back down.
+    auto.on_frame_arrival(2000 + CALM_WINDOW_MS + 1000, 10_000_000);
+    assert_eq!(auto.target_ms(), 380);
+
+    let mut low = AdaptiveJitter::new(AudioProfile::LowLatency, 0);
+    low.on_starvation(1000);
+    assert_eq!(low.target_ms(), 160);
+
+    let mut high = AdaptiveJitter::new(AudioProfile::HighResilience, 0);
+    assert_eq!(high.target_ms(), 320);
+    high.on_starvation(1000);
+    assert_eq!(high.target_ms(), 380);
+
+    // 4. MicroResampler: passthrough is exact; 1.01x trims ~1% frames smoothly.
+    let mut rs = MicroResampler::new();
+    rs.configure(2);
+    let mut out = Vec::new();
+    let n_pass = rs.process(&real, 960, 1.0, &mut out);
+    assert_eq!(n_pass, 960);
+    assert_eq!(out, real);
+
+    let mut total_out = 0usize;
+    for _ in 0..10 {
+        let n = rs.process(&real, 960, 1.01, &mut out);
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 0.55));
+        total_out += n;
+    }
+    // 9600 / 1.01 ~= 9505 frames.
+    assert!((9490..=9520).contains(&total_out), "unexpected resampled count: {total_out}");
+
+    // 5. Queue dynamic backlog & buffered_ms
+    let mut q = Queue::new(QueueKind::Audio, AUDIO_BYTE_CAP);
+    q.set_audio_backlog_ns(300_000_000);
+    let mut dropped = 0;
+    for _ in 0..15 {
+        dropped += q.push(audio_frame(960, 48_000));
+    }
+    assert_eq!(dropped, 0);
+    assert_eq!(q.buffered_ms(), 300);
+
+    // 6. RunningDetail split audio metrics
+    let mut cache = RunningDetail::default();
+    let text = cache.get_with_audio_metrics("Playing OMT video.", 0, 0, 0, 1, 2, 3, 280);
+    assert!(text.contains("3 audio underrun(s) (1 ALSA, 2 network; buffer 280 ms)"));
+    assert!(text.contains("3 audio frame(s) trimmed for backlog"));
+}
+
 // ----------------------------------------------------------- discovery
 
 #[test]

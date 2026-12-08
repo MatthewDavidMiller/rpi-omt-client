@@ -3,9 +3,11 @@
 
 #![forbid(unsafe_code)]
 
+mod audio_profile;
 mod ceiling;
 mod status;
 
+pub use audio_profile::AudioProfile;
 pub use ceiling::{CEILING_MAX_SHAPES, Shape, VideoCeiling};
 pub use status::{
     AudioState, Connector, DETAIL_LIMIT, HEARTBEAT_MS, PlaybackStatus, VIDEO_STATE_COUNT,

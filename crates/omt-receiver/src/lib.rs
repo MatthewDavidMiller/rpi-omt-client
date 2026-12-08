@@ -14,6 +14,7 @@ pub mod discovery;
 pub mod handoff;
 mod mdns;
 pub mod play;
+pub mod plc;
 pub mod scale;
 pub mod trace;
 pub mod video;

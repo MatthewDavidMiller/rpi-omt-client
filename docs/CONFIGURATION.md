@@ -29,6 +29,7 @@
 | `OMT_BOARD_LABEL` | Detected board, written by the installer; defaults to `Raspberry Pi` |
 | `OMT_VIDEO_CEILING` | The board's decode ceiling, written by the installer; defaults to `1920x1080@60` |
 | `OMT_VIDEO_CEILING_FILE` | `$OMT_CONFIG_DIR/video_ceiling.json`, the operator's override of `OMT_VIDEO_CEILING` |
+| `OMT_AUDIO_PROFILE_FILE` | `$OMT_CONFIG_DIR/audio_profile.json`, the operator's audio resilience profile (`auto`, `low-latency`, or `high-resilience`) |
 | `OMT_DIAGNOSTICS_HOST_REPORT_FILE` | `/host-diagnostics/host-report.txt` |
 | `OMT_DIAGNOSTICS_HOST_REQUEST_FILE` | `/host-diagnostics/request` |
 | `OMT_DIAGNOSTICS_HOST_PCAP_FILE` | `/host-diagnostics/host-network.pcap` |

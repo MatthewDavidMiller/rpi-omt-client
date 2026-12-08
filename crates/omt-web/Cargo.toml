@@ -10,6 +10,7 @@ rust-version.workspace = true
 omt-common = { path = "../omt-common" }
 omt-crypto = { path = "../omt-crypto" }
 omt-protocol = { path = "../omt-protocol" }
+omt-receiver-core = { path = "../omt-receiver-core" }
 omt-sys = { path = "../omt-sys", features = ["ssl"] }
 
 [[bin]]

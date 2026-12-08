@@ -382,3 +382,32 @@ fn settings_parse_rate_limits() {
         assert!(r(bad).is_none(), "{bad}");
     }
 }
+
+#[test]
+fn audio_profile_state_round_trip() {
+    use omt_receiver_core::AudioProfile;
+    use omt_web::state;
+
+    let dir = std::env::temp_dir().join(format!("omt-audio-profile-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("audio_profile.json").to_string_lossy().into_owned();
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(state::effective_audio_profile(&path).unwrap(), AudioProfile::Auto);
+
+    state::save_audio_profile(&path, Some(AudioProfile::HighResilience)).unwrap();
+    assert_eq!(state::effective_audio_profile(&path).unwrap(), AudioProfile::HighResilience);
+
+    state::save_audio_profile(&path, Some(AudioProfile::LowLatency)).unwrap();
+    assert_eq!(state::effective_audio_profile(&path).unwrap(), AudioProfile::LowLatency);
+
+    // Selecting Auto removes the override file and returns Auto.
+    state::save_audio_profile(&path, Some(AudioProfile::Auto)).unwrap();
+    assert_eq!(state::read_audio_profile(&path).unwrap(), None);
+    assert_eq!(state::effective_audio_profile(&path).unwrap(), AudioProfile::Auto);
+
+    std::fs::write(&path, "{\"schema\":2,\"profile\":\"auto\"}\n").unwrap();
+    assert!(state::effective_audio_profile(&path).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

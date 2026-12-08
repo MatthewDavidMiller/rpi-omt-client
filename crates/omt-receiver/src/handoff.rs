@@ -39,6 +39,7 @@ pub struct Queue {
     frames: VecDeque<Frame>,
     bytes: usize,
     byte_cap: usize,
+    audio_backlog_ns: u64,
     interval_ns: Option<u64>,
     kind: QueueKind,
     spares: Vec<Vec<u8>>,
@@ -50,10 +51,28 @@ impl Queue {
             frames: VecDeque::new(),
             bytes: 0,
             byte_cap,
+            audio_backlog_ns: AUDIO_BACKLOG_NS,
             interval_ns: None,
             kind,
             spares: Vec::with_capacity(SPARE_BUFFERS),
         }
+    }
+
+    /// Updates the maximum queued audio duration before oldest frames are shed.
+    pub fn set_audio_backlog_ns(&mut self, ns: u64) {
+        self.audio_backlog_ns = ns.max(AUDIO_BACKLOG_NS);
+    }
+
+    /// Approximate duration of audio currently queued, in milliseconds.
+    pub fn buffered_ms(&self) -> u64 {
+        let Some(interval) = self.interval_ns else { return 0 };
+        let total_ns = u128::from(interval) * self.frames.len() as u128;
+        u64::try_from(total_ns / 1_000_000).unwrap_or(u64::MAX)
+    }
+
+    /// Sender timestamp of the most recently pushed frame, if any.
+    pub fn newest_timestamp(&self) -> Option<i64> {
+        self.frames.back().and_then(|f| f.header.map(|h| h.timestamp))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -142,7 +161,7 @@ impl Queue {
     fn audio_backlog_exceeded(&self) -> bool {
         match self.interval_ns {
             Some(interval) if self.frames.len() > 1 => {
-                u128::from(interval) * self.frames.len() as u128 > u128::from(AUDIO_BACKLOG_NS)
+                u128::from(interval) * self.frames.len() as u128 > u128::from(self.audio_backlog_ns)
             }
             _ => false,
         }
