@@ -129,7 +129,7 @@ fn toggles_are_set_only_through_toggle_slots() {
 #[test]
 fn sd_card_job_is_local_and_uses_the_shared_validation() {
     let root = scratch("sd");
-    fs::write(root.join(".alpine-release"), "alpine-rpi-3.24.2\n").unwrap();
+    fs::write(root.join(".alpine-release"), "alpine-rpi-3.25.0\n").unwrap();
     fs::write(root.join("config.txt"), "[all]\n").unwrap();
     fs::create_dir(root.join("boot")).unwrap();
     let mut a = app();

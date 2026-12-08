@@ -154,17 +154,19 @@ host_cmdline_memory_cgroup() {
     local current="$1"
     local token
     local -a tokens=() updated=()
-    local enable_seen=false
+    local enable_seen=false memory_seen=false
 
     read -r -a tokens <<< "${current}"
     for token in "${tokens[@]}"; do
         case "${token}" in
-            cgroup_disable=memory) continue ;;
+            cgroup_disable=memory | cgroup_memory=0) continue ;;
             cgroup_enable=memory) enable_seen=true ;;
+            cgroup_memory=1) memory_seen=true ;;
         esac
         updated+=("${token}")
     done
     [[ "${enable_seen}" == true ]] || updated+=("cgroup_enable=memory")
+    [[ "${memory_seen}" == true ]] || updated+=("cgroup_memory=1")
     printf '%s\n' "${updated[*]}"
 }
 

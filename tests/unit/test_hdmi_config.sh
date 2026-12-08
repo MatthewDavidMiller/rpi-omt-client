@@ -163,19 +163,19 @@ expect_equal "repeated runs of the same forced mode do not duplicate it" \
 # removes the memory controller from /proc/cgroups and silently turns the
 # appliance's advertised 512 MiB container cap into no cap at all.
 expect_equal "the firmware's cgroup_disable=memory is replaced, not argued with" \
-    "root=/dev/mmcblk0p2 quiet cgroup_enable=memory" \
+    "root=/dev/mmcblk0p2 quiet cgroup_enable=memory cgroup_memory=1" \
     "$(host_cmdline_memory_cgroup "root=/dev/mmcblk0p2 cgroup_disable=memory quiet")"
 
 expect_equal "the memory cgroup is enabled when the firmware said nothing" \
-    "root=/dev/mmcblk0p2 quiet cgroup_enable=memory" \
+    "root=/dev/mmcblk0p2 quiet cgroup_enable=memory cgroup_memory=1" \
     "$(host_cmdline_memory_cgroup "root=/dev/mmcblk0p2 quiet")"
 
 expect_equal "an already-correct cmdline is left byte-identical" \
-    "root=/dev/mmcblk0p2 cgroup_enable=memory quiet" \
-    "$(host_cmdline_memory_cgroup "root=/dev/mmcblk0p2 cgroup_enable=memory quiet")"
+    "root=/dev/mmcblk0p2 cgroup_enable=memory cgroup_memory=1 quiet" \
+    "$(host_cmdline_memory_cgroup "root=/dev/mmcblk0p2 cgroup_enable=memory cgroup_memory=1 quiet")"
 
 expect_equal "repeated installs do not accumulate the token" \
-    "root=/dev/mmcblk0p2 quiet cgroup_enable=memory" \
+    "root=/dev/mmcblk0p2 quiet cgroup_enable=memory cgroup_memory=1" \
     "$(host_cmdline_memory_cgroup \
         "$(host_cmdline_memory_cgroup "root=/dev/mmcblk0p2 cgroup_disable=memory quiet")")"
 

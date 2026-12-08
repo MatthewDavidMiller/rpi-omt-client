@@ -771,7 +771,7 @@ first-party binaries and the appliance's installed Alpine package database; the
 deployer publisher inventories OpenSSL, the Rust standard library, and the
 static C runtime it carries.
 
-The host is Alpine Linux 3.24 aarch64 in persistent sys mode on a Raspberry Pi
+The host is Alpine Linux 3.25 aarch64 in persistent sys mode on a Raspberry Pi
 5 or Pi 4 Model B. One `linux-rpi` kernel covers both. A dual-band radio is a
 support criterion: the appliance is 5 GHz only, because real-world testing
 showed 2.4 GHz packet loss makes OMT playback unusable, so a board that cannot

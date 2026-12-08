@@ -14,7 +14,7 @@ set -eu
 export LC_ALL=C
 umask 022
 
-SUPPORTED_ALPINE_SERIES=3.24
+SUPPORTED_ALPINE_SERIES=3.25
 
 [ "$(id -u)" = 0 ] || {
     echo "ERROR: bootstrap.sh must run as root." >&2

@@ -12,7 +12,7 @@ umask 022
 # between releases -- rfkill folded into util-linux-misc in 3.24 -- so the
 # series is pinned rather than ranged, and the apk repository URLs below are
 # derived from it instead of being spelled out a second time.
-SUPPORTED_ALPINE_SERIES=3.24
+SUPPORTED_ALPINE_SERIES=3.25
 
 usage() {
     cat <<'EOF'
@@ -26,7 +26,7 @@ CEILING is "auto" for this board's default, or one or more decode limits:
   1280x720@60
   1920x1080@30,1280x720@60
 
-The host must run Alpine Linux 3.24 aarch64 in persistent sys mode on a
+The host must run Alpine Linux 3.25 aarch64 in persistent sys mode on a
 Raspberry Pi 5, Raspberry Pi 4 Model B, Raspberry Pi 3, or Raspberry Pi
 Zero 2 W. With no option, a saved choice is preserved; first installs use auto.
 
@@ -856,7 +856,7 @@ MISSING_RUNTIME_DEVICES=()
     MISSING_RUNTIME_DEVICES+=("ALSA playback PCM (/dev/snd/pcmC*D*p)")
 }
 OMT_VIDEO_GID="$(device_gid video 27 "${VIDEO_CANDIDATES[@]}")"
-OMT_RENDER_GID="$(device_gid render "${OMT_VIDEO_GID}" "${RENDER_CANDIDATES[@]}")"
+OMT_RENDER_GID="$(device_gid render 29 "${RENDER_CANDIDATES[@]}")"
 OMT_AUDIO_GID="$(device_gid audio 18 "${AUDIO_PLAYBACK_CANDIDATES[@]}" "${AUDIO_CANDIDATES[@]}")"
 for gid in "${OMT_VIDEO_GID}" "${OMT_RENDER_GID}" "${OMT_AUDIO_GID}"; do
     [[ "${gid}" =~ ^[0-9]+$ ]] || {
@@ -864,19 +864,20 @@ for gid in "${OMT_VIDEO_GID}" "${OMT_RENDER_GID}" "${OMT_AUDIO_GID}"; do
         exit 1
     }
 done
-# The render node is not granted separately: on Alpine /dev/dri/renderD* is
-# owned by the video group, and Compose rejects a group_add list holding two
-# equal items, so a second entry for it stopped the container from starting at
-# all. Refuse rather than quietly drop GPU access if that ever stops holding.
-[[ "${OMT_RENDER_GID}" == "${OMT_VIDEO_GID}" ]] || {
-    echo "ERROR: /dev/dri/renderD* belongs to group ${OMT_RENDER_GID}, not the" >&2
-    echo "video group ${OMT_VIDEO_GID}. This appliance grants one DRM group." >&2
+# Compose requires group_add items to be unique. On Alpine 3.25 /dev/dri/card*
+# is owned by video (27) and /dev/dri/renderD* is owned by render (29).
+[[ "${OMT_RENDER_GID}" != "${OMT_VIDEO_GID}" && \
+   "${OMT_RENDER_GID}" != "${OMT_AUDIO_GID}" && \
+   "${OMT_VIDEO_GID}" != "${OMT_AUDIO_GID}" ]] || {
+    echo "ERROR: Device GIDs must be distinct for Compose group_add" >&2
+    echo "(video=${OMT_VIDEO_GID}, render=${OMT_RENDER_GID}, audio=${OMT_AUDIO_GID})." >&2
     exit 1
 }
 
 COMPOSE_ENV_TMP="$(mktemp "${COMPOSE_ENV_FILE}.tmp.XXXXXX")"
 {
     printf 'OMT_VIDEO_GID=%s\n' "${OMT_VIDEO_GID}"
+    printf 'OMT_RENDER_GID=%s\n' "${OMT_RENDER_GID}"
     printf 'OMT_AUDIO_GID=%s\n' "${OMT_AUDIO_GID}"
     printf 'OMT_HDMI_CONNECTOR=%s\n' "${OMT_HDMI_CONNECTOR}"
     printf 'OMT_BOARD_LABEL=%s\n' "${BOARD_LABEL}"

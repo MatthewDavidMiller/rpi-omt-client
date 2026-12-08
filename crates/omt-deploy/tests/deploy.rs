@@ -215,7 +215,7 @@ fn output_limit_keeps_the_first_four_mib() {
 // -------------------------------------------------------------------- ops
 
 fn probe(model: &str) -> String {
-    format!("aarch64\nalpine\n3.24.2\n{model}\n")
+    format!("aarch64\nalpine\n3.25.0\n{model}\n")
 }
 
 /// The same matrix as tests/unit/test_board_profile.sh: the two gates run
@@ -252,17 +252,17 @@ fn refuses_unsupported_boards_and_near_misses() {
 #[test]
 fn still_refuses_the_wrong_architecture_or_distribution() {
     for output in [
-        "armv7l\nalpine\n3.24.2\nRaspberry Pi 5 Model B Rev 1.0\n",
-        "aarch64\ndebian\n3.24.2\nRaspberry Pi 5 Model B Rev 1.0\n",
+        "armv7l\nalpine\n3.25.0\nRaspberry Pi 5 Model B Rev 1.0\n",
+        "aarch64\ndebian\n3.25.0\nRaspberry Pi 5 Model B Rev 1.0\n",
         "aarch64\nalpine\n3.22.1\nRaspberry Pi 5 Model B Rev 1.0\n",
-        // 3.23 was the previously pinned series; package names moved in 3.24.
-        "aarch64\nalpine\n3.23.5\nRaspberry Pi 5 Model B Rev 1.0\n",
-        "aarch64\nalpine\n3.24.2\n",
+        // 3.24 was the previously pinned series.
+        "aarch64\nalpine\n3.24.2\nRaspberry Pi 5 Model B Rev 1.0\n",
+        "aarch64\nalpine\n3.25.0\n",
     ] {
         let e = ops::require_supported_appliance(output).unwrap_err();
         assert_eq!(
             e.message(),
-            "remote host must run Alpine Linux 3.24 aarch64 on a Raspberry Pi 5 or Raspberry Pi 4 \
+            "remote host must run Alpine Linux 3.25 aarch64 on a Raspberry Pi 5 or Raspberry Pi 4 \
              Model B",
             "{output}"
         );
@@ -297,7 +297,7 @@ fn reports_the_detected_board_for_progress() {
         ops::probed_board(&probe("Raspberry Pi 4 Model B Rev 1.4")).as_deref(),
         Some("Raspberry Pi 4 Model B Rev 1.4")
     );
-    assert_eq!(ops::probed_board("aarch64\nalpine\n3.24.2\n"), None);
+    assert_eq!(ops::probed_board("aarch64\nalpine\n3.25.0\n"), None);
 }
 
 #[test]
@@ -843,7 +843,7 @@ fn validation_requires_an_alpine_boot_partition_and_country() {
     let mut s = sd(root.to_str().unwrap());
     let problem = sd_card::validate_sd_settings(&s).unwrap();
     assert!(problem.contains("not an Alpine boot partition"), "{problem}");
-    fs::write(root.join(".alpine-release"), "3.24.2\n").unwrap();
+    fs::write(root.join(".alpine-release"), "3.25.0\n").unwrap();
     fs::write(root.join("config.txt"), "[all]\n").unwrap();
     fs::create_dir(root.join("boot")).unwrap();
     assert_eq!(sd_card::validate_sd_settings(&s), None);

@@ -3,7 +3,7 @@
 ## Supported host
 
 - Raspberry Pi 5 or Raspberry Pi 4 Model B;
-- Alpine Linux 3.24 aarch64;
+- Alpine Linux 3.25 aarch64;
 - persistent `sys` mode on SD, eMMC, or USB storage;
 - connected DRM/KMS HDMI and ALSA HDMI playback devices;
 - network reachability to OMT senders.
@@ -224,7 +224,7 @@ file); the CLI equivalents are the
 Alpine images accept `root` with an empty SSH password; leave that field blank
 until Alpine setup has set one. The Alpine view's root password is the
 bootstrap secret for first Deploy when the SSH account is not root
-(`bootstrap_root_password` in the CLI). Connect validates Alpine 3.24 aarch64
+(`bootstrap_root_password` in the CLI). Connect validates Alpine 3.25 aarch64
 and a supported device-tree model.
 The Alpine view runs `setup-alpine` equivalent configuration and a persistent
 `sys` install: hostname, optional Wi-Fi (a blank SSID keeps an existing
@@ -346,7 +346,7 @@ THIRD_PARTY_SOURCE.md
 
 ## Installer behavior
 
-Run `sudo ./deploy/host/install.sh`. Before mutation it verifies Alpine 3.24,
+Run `sudo ./deploy/host/install.sh`. Before mutation it verifies Alpine 3.25,
 aarch64, a supported board model, a persistent root filesystem, safe paths, and
 the complete capsule. It expects a clean Alpine installation.
 
@@ -357,7 +357,7 @@ connector mode; both are retained in `/etc/omt-client/installer.conf` and
 The installer then:
 
 1. pins apk repositories to reputable US HTTPS mirrors, runs `apk update` and `apk upgrade --available` so the host is on the
-   latest Alpine 3.24 packages, then installs `linux-rpi`, Raspberry Pi boot
+   latest Alpine 3.25 packages, then installs `linux-rpi`, Raspberry Pi boot
    firmware, Broadcom firmware, ALSA/DRM tools, Docker/Compose, Avahi/D-Bus,
    nftables, inotify, `wpa_supplicant`, and zram support;
 2. applies kernel/network sysctls, SSH forwarding/session safeguards, bounded

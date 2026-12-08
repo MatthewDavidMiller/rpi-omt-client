@@ -68,7 +68,7 @@ if grep -Eq '> */etc/doas\.conf' "${BOOTSTRAP}"; then
 fi
 
 # The series is read from the host, not hardcoded a second time.
-grep -Eq 'SUPPORTED_ALPINE_SERIES=3\.24' "${BOOTSTRAP}" || \
+grep -Eq 'SUPPORTED_ALPINE_SERIES=3\.25' "${BOOTSTRAP}" || \
     fail "bootstrap must pin the same Alpine series as the installer"
 
 # A capsule that omits the bootstrap cannot install on a clean image at all.

@@ -46,7 +46,7 @@ for bashism in '\[\[' '=~' 'mapfile' 'local -a' '\$\{[A-Za-z_]+\[' 'declare '; d
 done
 
 require 'id -u.*=.*0' "setup-sys must refuse to run unprivileged"
-require 'SUPPORTED_ALPINE_SERIES=3\.24' "setup-sys must pin the same Alpine series as the installer"
+require 'SUPPORTED_ALPINE_SERIES=3\.25' "setup-sys must pin the same Alpine series as the installer"
 require 'setup-disk -q -m sys' "setup-sys must install persistent sys mode"
 require 'ERASE_DISKS=' "setup-sys must suppress setup-disk's erase prompt"
 require 'adduser|setup-user' "setup-sys must create the pi administrator"
