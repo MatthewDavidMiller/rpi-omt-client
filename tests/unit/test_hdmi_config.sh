@@ -179,6 +179,18 @@ expect_equal "repeated installs do not accumulate the token" \
     "$(host_cmdline_memory_cgroup \
         "$(host_cmdline_memory_cgroup "root=/dev/mmcblk0p2 cgroup_disable=memory quiet")")"
 
+expect_equal "consoleblank=0 is appended when absent" \
+    "root=/dev/mmcblk0p2 quiet consoleblank=0" \
+    "$(host_cmdline_consoleblank "root=/dev/mmcblk0p2 quiet")"
+
+expect_equal "nonzero consoleblank is replaced with consoleblank=0" \
+    "root=/dev/mmcblk0p2 quiet consoleblank=0" \
+    "$(host_cmdline_consoleblank "root=/dev/mmcblk0p2 consoleblank=600 quiet")"
+
+expect_equal "existing consoleblank=0 is left byte-identical" \
+    "root=/dev/mmcblk0p2 consoleblank=0 quiet" \
+    "$(host_cmdline_consoleblank "root=/dev/mmcblk0p2 consoleblank=0 quiet")"
+
 if ((failures > 0)); then
     echo "${failures} HDMI configuration test(s) failed" >&2
     exit 1

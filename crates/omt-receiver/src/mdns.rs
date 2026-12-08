@@ -129,6 +129,9 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
                 && let Some(item) = read_browser_item(&m)
                 && item.kind == SERVICE_TYPE
             {
+                if let Some(pos) = removed.iter().position(|n| n == item.name) {
+                    removed.swap_remove(pos);
+                }
                 let args = [
                     Arg::I32(item.interface),
                     Arg::I32(item.protocol),

@@ -160,9 +160,19 @@ fn json_error(detail: &str) -> String {
 }
 
 fn wait_for_host_report(s: &Settings, request_id: &str, deadline_ms: u64) -> String {
+    use std::os::unix::fs::MetadataExt as _;
     let end = deadline_ms.min(now_ms() + ms_of(s.diagnostics_host_timeout_s));
     let mut detail = "host diagnostic report was not published".to_owned();
+    let mut last_sig: Option<(u64, i64, i64, u64)> = None;
     while now_ms() < end {
+        let sig = std::fs::metadata(&s.diagnostics_host_report_file)
+            .ok()
+            .map(|m| (m.ino(), m.mtime(), m.mtime_nsec(), m.size()));
+        if sig.is_some() && sig == last_sig {
+            sleep_ms(50);
+            continue;
+        }
+        last_sig = sig;
         match fsio::read_text(&s.diagnostics_host_report_file, 16 * 1024 * 1024) {
             Ok(Some(report)) => {
                 let fields = ["version", "request_id", "status"];

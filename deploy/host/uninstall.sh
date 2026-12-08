@@ -92,11 +92,11 @@ rm -f -- /etc/ssh/sshd_config.d/90-omt-client-hardening.conf \
     /etc/local.d/omt-client-cpufreq.start \
     /etc/wpa_supplicant/omt-client-action.sh
 if command -v nft >/dev/null 2>&1 && [[ -f /etc/nftables.nft ]]; then
-    # Flush before reloading: the appliance appends its accepts into the host's
-    # own input chain, so re-reading the file alone would leave those rules live
-    # and duplicate every stock rule beside them.
-    nft flush ruleset || true
-    nft -f /etc/nftables.nft || true
+    # Validate before flushing so a broken ruleset never drops the firewall.
+    if nft -c -f /etc/nftables.nft >/dev/null 2>&1; then
+        nft flush ruleset || true
+        nft -f /etc/nftables.nft || true
+    fi
 fi
 if command -v sysctl >/dev/null 2>&1; then
     sysctl --system >/dev/null || true

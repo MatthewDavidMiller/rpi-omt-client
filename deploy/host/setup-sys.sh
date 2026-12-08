@@ -95,15 +95,15 @@ IFS= read -r SSID_HEX || SSID_HEX=
 IFS= read -r WIFI_PSK || WIFI_PSK=
 
 case "${HOSTNAME}" in
-    [A-Za-z0-9]|[A-Za-z0-9][-A-Za-z0-9]*[A-Za-z0-9])
+    ''|-*|*-|*[!A-Za-z0-9-]*)
+        echo "ERROR: hostname must be a single DNS label." >&2
+        exit 1
+        ;;
+    *)
         [ "${#HOSTNAME}" -le 63 ] || {
             echo "ERROR: hostname must be at most 63 characters." >&2
             exit 1
         }
-        ;;
-    *)
-        echo "ERROR: hostname must be a single DNS label." >&2
-        exit 1
         ;;
 esac
 [ -n "${ROOT_PASSWORD}" ] && [ -n "${PI_PASSWORD}" ] || {
@@ -118,20 +118,20 @@ if [ -n "${SSID_HEX}" ]; then
             exit 1
             ;;
     esac
-    [ "${#SSID_HEX}" -ge 2 ] && [ "${#SSID_HEX}" -le 64 ] || {
+    [ "${#SSID_HEX}" -ge 2 ] && [ "${#SSID_HEX}" -le 64 ] && [ $(( ${#SSID_HEX} % 2 )) -eq 0 ] || {
         echo "ERROR: Wi-Fi SSID hex is invalid." >&2
         exit 1
     }
     case "${WIFI_PSK}" in
-        [0-9a-f][0-9a-f]*)
+        ''|*[!0-9a-f]*)
+            echo "ERROR: Wi-Fi PSK must be 64 hexadecimal digits." >&2
+            exit 1
+            ;;
+        *)
             [ "${#WIFI_PSK}" -eq 64 ] || {
                 echo "ERROR: Wi-Fi PSK must be 64 hexadecimal digits." >&2
                 exit 1
             }
-            ;;
-        *)
-            echo "ERROR: Wi-Fi PSK must be 64 hexadecimal digits." >&2
-            exit 1
             ;;
     esac
 fi

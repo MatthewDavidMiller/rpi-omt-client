@@ -334,8 +334,13 @@ pub fn tcp_connect(
             return Err(err);
         }
         let mut fds = [pollfd { fd, events: POLLOUT, revents: 0 }];
-        let wait = c_int::try_from(timeout_ms).unwrap_or(c_int::MAX);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
         loop {
+            let rem_ms = deadline.saturating_duration_since(std::time::Instant::now()).as_millis();
+            if rem_ms == 0 {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "connection timed out"));
+            }
+            let wait = c_int::try_from(rem_ms).unwrap_or(c_int::MAX);
             // SAFETY: `fds` is a valid one-element array.
             let rc = unsafe { poll(fds.as_mut_ptr(), 1, wait) };
             if rc < 0 && io::Error::last_os_error().raw_os_error() == Some(EINTR) {
@@ -571,17 +576,16 @@ pub fn read_secret_line(prompt: &str, limit: usize) -> io::Result<Option<Vec<u8>
     let mut tty =
         OpenOptions::new().read(true).write(true).custom_flags(O_NOCTTY).open("/dev/tty")?;
     let fd = tty.as_raw_fd();
-    let saved = terminal_attrs(fd).ok();
-    if let Some(saved) = saved {
-        let mut quiet = saved;
-        quiet.c_lflag &= !(ECHO | ECHONL);
-        quiet.c_lflag |= ICANON;
-        let _ = set_terminal_attrs(fd, TCSAFLUSH, &quiet);
-    }
+    let saved = terminal_attrs(fd)?;
+    let mut quiet = saved;
+    quiet.c_lflag &= !(ECHO | ECHONL);
+    quiet.c_lflag |= ICANON;
+    set_terminal_attrs(fd, TCSAFLUSH, &quiet)?;
     // The prompt is a courtesy; reading still works without it.
     let _ = tty.write_all(prompt.as_bytes());
-    let mut line = Vec::new();
+    let mut line = Vec::with_capacity(limit.min(4096));
     let mut too_long = false;
+    let mut read_err: Option<io::Error> = None;
     let mut byte = [0_u8; 1];
     loop {
         match tty.read(&mut byte) {
@@ -595,14 +599,27 @@ pub fn read_secret_line(prompt: &str, limit: usize) -> io::Result<Option<Vec<u8>
                 line.push(byte[0]);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => break,
+            Err(e) => {
+                read_err = Some(e);
+                break;
+            }
         }
     }
-    if let Some(saved) = saved {
-        let _ = set_terminal_attrs(fd, TCSAFLUSH, &saved);
-    }
+    byte[0] = 0;
+    std::hint::black_box(&byte);
+    let _ = set_terminal_attrs(fd, TCSAFLUSH, &saved);
     let _ = tty.write_all(b"\n");
-    Ok(if too_long { None } else { Some(line) })
+    if let Some(e) = read_err {
+        line.fill(0);
+        std::hint::black_box(&line);
+        return Err(e);
+    }
+    if too_long {
+        line.fill(0);
+        std::hint::black_box(&line);
+        return Ok(None);
+    }
+    Ok(Some(line))
 }
 
 // ------------------------------------------------------------ raw terminal

@@ -204,9 +204,9 @@ fn upload_on(
             }
         }
     };
-    // Outstanding writes, by id modulo the window. Replies to a single
-    // handle normally arrive in order, but any outstanding id is accepted.
-    let mut pending = [false; IN_FLIGHT as usize];
+    // Outstanding writes tracked explicitly so out-of-order replies cannot
+    // collide modulo the window size.
+    let mut pending: [Option<u32>; IN_FLIGHT as usize] = [None; IN_FLIGHT as usize];
     let mut in_flight = 0_u32;
     let mut offset = 0_u64;
     let mut chunk = vec![0_u8; CHUNK];
@@ -233,7 +233,10 @@ fn upload_on(
             b.put_u64(offset);
             b.put_string(&chunk[..n]);
             offset += n as u64;
-            pending[(id % IN_FLIGHT) as usize] = true;
+            let Some(slot) = pending.iter_mut().find(|s| s.is_none()) else {
+                return Err(Error::new("SFTP pipeline tracking overflow"));
+            };
+            *slot = Some(id);
             f.send(&body, deadline, cancel)?;
             in_flight += 1;
             continue;
@@ -248,13 +251,10 @@ fn upload_on(
                 return Err(e);
             }
         };
-        if f.next_id.wrapping_sub(id) > IN_FLIGHT
-            || f.next_id == id
-            || !pending[(id % IN_FLIGHT) as usize]
-        {
+        let Some(slot) = pending.iter_mut().find(|s| **s == Some(id)) else {
             return Err(Error::new("the SFTP server answered a request that was not made"));
-        }
-        pending[(id % IN_FLIGHT) as usize] = false;
+        };
+        *slot = None;
         in_flight -= 1;
     }
     let close_id = f.next_id;

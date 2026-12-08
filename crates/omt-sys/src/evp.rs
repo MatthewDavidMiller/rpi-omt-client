@@ -94,6 +94,10 @@ unsafe extern "C" {
     ) -> c_int;
     pub fn EVP_CIPHER_CTX_set_padding(ctx: *mut EVP_CIPHER_CTX, pad: c_int) -> c_int;
     pub fn EVP_CIPHER_CTX_get_block_size(ctx: *const EVP_CIPHER_CTX) -> c_int;
+    pub fn EVP_CIPHER_get_key_length(cipher: *const EVP_CIPHER) -> c_int;
+    pub fn EVP_CIPHER_get_iv_length(cipher: *const EVP_CIPHER) -> c_int;
+    pub fn EVP_CIPHER_CTX_get_key_length(ctx: *const EVP_CIPHER_CTX) -> c_int;
+    pub fn EVP_CIPHER_CTX_get_iv_length(ctx: *const EVP_CIPHER_CTX) -> c_int;
 
     // MACs.
     pub fn EVP_MAC_fetch(
@@ -449,13 +453,27 @@ pub mod safe {
             iv: Option<&[u8]>,
             dir: Direction,
         ) -> bool {
-            // A key or IV shorter than 32 and 16 bytes could be over-read by
-            // the cipher; the SSH ciphers never need more.
-            if key.is_some_and(|k| k.len() < 32) || iv.is_some_and(|v| v.len() < 16) {
+            let need_key = if cipher.is_null() {
+                // SAFETY: the context is live.
+                unsafe { EVP_CIPHER_CTX_get_key_length(self.ptr()) }
+            } else {
+                // SAFETY: `cipher` is a valid OpenSSL EVP_CIPHER pointer.
+                unsafe { EVP_CIPHER_get_key_length(cipher) }
+            };
+            let need_iv = if cipher.is_null() {
+                // SAFETY: the context is live.
+                unsafe { EVP_CIPHER_CTX_get_iv_length(self.ptr()) }
+            } else {
+                // SAFETY: `cipher` is a valid OpenSSL EVP_CIPHER pointer.
+                unsafe { EVP_CIPHER_get_iv_length(cipher) }
+            };
+            let min_key = usize::try_from(need_key).unwrap_or(usize::MAX).max(32);
+            let min_iv = usize::try_from(need_iv).unwrap_or(usize::MAX).max(16);
+            if key.is_some_and(|k| k.len() < min_key) || iv.is_some_and(|v| v.len() < min_iv) {
                 return false;
             }
             // SAFETY: the context is live; key and IV are NULL or readable
-            // for the longest key (32) and IV (16) any of these ciphers use.
+            // for at least the cipher's required key and IV lengths.
             unsafe {
                 EVP_CipherInit_ex(
                     self.ptr(),
@@ -541,17 +559,11 @@ pub mod safe {
             for chunk in data.chunks_mut(1 << 30) {
                 let Some(n) = c_len(chunk.len()) else { return false };
                 let mut out_len = 0;
+                let p = chunk.as_mut_ptr();
                 // SAFETY: a stream cipher writes exactly `n` bytes; in-place
-                // operation is supported, and `chunk` is valid for both.
-                let ok = unsafe {
-                    EVP_CipherUpdate(
-                        self.ptr(),
-                        chunk.as_mut_ptr(),
-                        &raw mut out_len,
-                        chunk.as_ptr(),
-                        n,
-                    )
-                };
+                // operation is supported, and `p` is derived once from `chunk`
+                // so no aliasing reborrow invalidates it.
+                let ok = unsafe { EVP_CipherUpdate(self.ptr(), p, &raw mut out_len, p, n) };
                 if ok != 1 || out_len != n {
                     return false;
                 }
@@ -584,12 +596,16 @@ pub mod safe {
             // SAFETY: `scratch` is larger than any block a final call writes.
             let ok =
                 unsafe { EVP_CipherFinal_ex(self.ptr(), scratch.as_mut_ptr(), &raw mut out_len) };
-            let n = usize::try_from(out_len).ok()?;
-            if ok != 1 || n > out.len() {
-                return None;
-            }
-            out[..n].copy_from_slice(&scratch[..n]);
-            Some(n)
+            let n = usize::try_from(out_len).ok();
+            let result = match n {
+                Some(n) if ok == 1 && n <= out.len() => {
+                    out[..n].copy_from_slice(&scratch[..n]);
+                    Some(n)
+                }
+                _ => None,
+            };
+            crate::openssl::safe::cleanse(&mut scratch);
+            result
         }
     }
 
@@ -1366,10 +1382,14 @@ pub mod safe {
     pub fn ecdsa_rs_from_der(der: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         let len = c_long::try_from(der.len()).ok()?;
         let mut p = der.as_ptr();
+        let start = p;
         // SAFETY: `p` points at `len` readable bytes; a NULL first argument
         // allocates a fresh signature.
         let sig =
             EcdsaSig(NonNull::new(unsafe { d2i_ECDSA_SIG(ptr::null_mut(), &raw mut p, len) })?);
+        if p != start.wrapping_add(der.len()) {
+            return None;
+        }
         let bytes = |bn: *const BIGNUM| {
             if bn.is_null() {
                 return None;

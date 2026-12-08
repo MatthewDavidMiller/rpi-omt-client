@@ -37,6 +37,15 @@ const FLASH_COOKIE_MAX: usize = 63;
 #[derive(Debug, Default)]
 pub struct Form(Vec<(String, String)>);
 
+impl Drop for Form {
+    fn drop(&mut self) {
+        for (k, v) in &mut self.0 {
+            omt_common::buf::wipe_string(k);
+            omt_common::buf::wipe_string(v);
+        }
+    }
+}
+
 /// Percent-decoding as the WHATWG urlencoded parser does it: '+' is a
 /// space, a well-formed %XX is a byte, and a malformed escape is kept
 /// literally.
@@ -128,7 +137,7 @@ fn set_cookie(res: &mut Response, name: &str, value: &str, max_age: u64) {
 }
 
 fn clear_cookie(res: &mut Response, name: &str) {
-    res.add_header("set-cookie", &format!("{name}=; Path=/; Max-Age=0; {COOKIE_ATTRIBUTES}"));
+    res.add_header("set-cookie", &format!("{name}=; Max-Age=0; {COOKIE_ATTRIBUTES}"));
 }
 
 // ------------------------------------------------------------- app state
@@ -148,6 +157,8 @@ struct Flash {
     message: String,
 }
 
+const WATCHDOG_INTERVAL_MS: u64 = 30_000;
+
 #[derive(Debug)]
 pub struct App {
     settings: Settings,
@@ -156,6 +167,7 @@ pub struct App {
     hostname: String,
     rates: Vec<RateEntry>,
     flashes: Vec<Flash>,
+    next_watchdog_ms: u64,
 }
 
 /// A sliding-window limiter over (scope, peer) keys.
@@ -214,25 +226,34 @@ impl App {
             hostname,
             rates: Vec::new(),
             flashes: Vec::new(),
+            next_watchdog_ms: now_ms() + WATCHDOG_INTERVAL_MS,
         })
     }
 }
 
 impl Handler for App {
+    fn tick(&mut self) {
+        let now = now_ms();
+        if now < self.next_watchdog_ms {
+            return;
+        }
+        self.next_watchdog_ms = now + WATCHDOG_INTERVAL_MS;
+        self.playback.supervise_receiver();
+    }
+
     fn handle(&mut self, req: &Request<'_>, res: &mut Response) {
         let has_flash_cookie = request_cookie(req, FLASH_COOKIE, FLASH_COOKIE_MAX).is_some();
         let get = req.method == "GET" || req.method == "HEAD";
         let post = req.method == "POST";
-        let is_static = req.path.starts_with("/static/");
-        if is_static
-            && get
+        let mut served_static = false;
+        if get
             && (req.path == "/static/style.css" || req.path == "/static/favicon.svg")
+            && let Some((data, kind)) = templates_gen::static_asset(&req.path[8..])
         {
-            if let Some((data, kind)) = templates_gen::static_asset(&req.path[8..]) {
-                res.status = 200;
-                res.add_header("content-type", kind);
-                res.body.extend_from_slice(data.as_bytes());
-            }
+            res.status = 200;
+            res.add_header("content-type", kind);
+            res.body.extend_from_slice(data.as_bytes());
+            served_static = true;
         } else {
             let mut r = Ctx { app: self, req, res, session: String::new(), has_flash_cookie };
             match ROUTES.iter().find(|route| route.path == req.path) {
@@ -253,7 +274,7 @@ impl Handler for App {
                 },
             }
         }
-        security_headers(res, is_static);
+        security_headers(res, served_static);
     }
 }
 
@@ -347,12 +368,22 @@ impl Ctx<'_, '_> {
     }
 
     fn login_page(&mut self, error: &str, status: u16) {
-        let nonce = rand::random_hex(24).unwrap_or_default();
+        // Reuse an existing valid login-CSRF nonce so concurrent 404 probes
+        // (e.g., /favicon.ico) do not rotate the cookie out from under a live
+        // login form.
+        let existing = request_cookie(self.req, LOGIN_COOKIE, SESSION_COOKIE_MAX)
+            .filter(|n| n.len() == 48 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+        let (nonce, set_new) = match existing {
+            Some(n) => (n, false),
+            None => (rand::random_hex(24).unwrap_or_default(), true),
+        };
         let token = self.app.auth.csrf_token("login", &nonce).unwrap_or_default();
         let mut ctx = self.common(false, &token, "auth.login");
         ctx.set_str("error", error);
         self.render("login.html", &ctx, status);
-        set_cookie(self.res, LOGIN_COOKIE, &nonce, 600);
+        if set_new {
+            set_cookie(self.res, LOGIN_COOKIE, &nonce, 600);
+        }
     }
 
     fn error_page(&mut self, title: &str, message: &str, status: u16) {

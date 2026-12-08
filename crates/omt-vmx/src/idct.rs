@@ -255,7 +255,8 @@ pub(crate) fn idct_scalar(
 pub(crate) fn broadcast_dc(dc: i16, dst: &mut [u8], stride: usize, add_value: i16) {
     let level = (dc.wrapping_add(4) >> 3).wrapping_add(add_value);
     let row_bytes = [sat8(level); 8];
-    assert!(stride >= 8 && dst.len() >= 7 * stride + 8, "DC block destination too small");
+    let need = stride.checked_mul(7).and_then(|n| n.checked_add(8));
+    assert!(stride >= 8 && need.is_some_and(|n| dst.len() >= n), "DC block destination too small");
     let base = dst.as_mut_ptr();
     for row in 0..8 {
         // SAFETY: row * stride + 8 <= 7 * stride + 8 <= dst.len() (checked

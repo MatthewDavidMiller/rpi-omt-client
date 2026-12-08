@@ -56,7 +56,7 @@ require 'IFS= read -r NEW_HOSTNAME' \
 # than the factory installer does would leave a board with a name Alpine setup
 # would have refused to write.
 for rule in \
-    '\[A-Za-z0-9\]\|\[A-Za-z0-9\]\[-A-Za-z0-9\]\*\[A-Za-z0-9\]' \
+    "''\\|-\\*\\|\\*-\\|\\*\\[!A-Za-z0-9-\\]\\*" \
     '-le 63'
 do
     require "${rule}" "set-hostname must apply the same DNS-label rule as setup-sys"
@@ -117,7 +117,7 @@ trap 'rm -rf -- "${WORK}"' EXIT
 
 extract_awk() {
     awk -v want="$1" '
-        /awk -v name=/ { block++; capture = (block == want); next }
+        /OMT_NEW_HOSTNAME=.*awk / { block++; capture = (block == want); next }
         capture && /^    . \/etc\// { capture = 0 }
         capture { print }
     ' "${SET_HOSTNAME}"
@@ -132,7 +132,7 @@ INTERFACES_PROGRAM="$(extract_awk 2)"
 
 printf '127.0.0.1\tlocalhost localhost.localdomain\n::1\t\tlocalhost\n127.0.1.1\told-name\n' \
     > "${WORK}/hosts"
-awk -v name=new-name "${HOSTS_PROGRAM}" "${WORK}/hosts" > "${WORK}/hosts.out"
+OMT_NEW_HOSTNAME=new-name awk "${HOSTS_PROGRAM}" "${WORK}/hosts" > "${WORK}/hosts.out"
 [[ "$(grep -c '^127\.0\.1\.1' "${WORK}/hosts.out")" == "1" ]] || \
     fail "repeated renames must not accumulate 127.0.1.1 entries in /etc/hosts"
 grep -Fq '127.0.1.1	new-name' "${WORK}/hosts.out" || \
@@ -145,7 +145,7 @@ grep -Fq '127.0.0.1	localhost localhost.localdomain' "${WORK}/hosts.out" || \
     printf 'auto eth0\niface eth0 inet dhcp\n\thostname old-name\n\n'
     printf 'auto wlan0\niface wlan0 inet dhcp\n\thostname old-name\n\tmetric 200\n'
 } > "${WORK}/interfaces"
-awk -v name=new-name "${INTERFACES_PROGRAM}" "${WORK}/interfaces" > "${WORK}/interfaces.out"
+OMT_NEW_HOSTNAME=new-name awk "${INTERFACES_PROGRAM}" "${WORK}/interfaces" > "${WORK}/interfaces.out"
 [[ "$(grep -c 'hostname new-name' "${WORK}/interfaces.out")" == "2" ]] || \
     fail "every interface's DHCP hostname option must be rewritten"
 grep -q 'old-name' "${WORK}/interfaces.out" && \

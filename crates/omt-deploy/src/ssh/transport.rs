@@ -228,7 +228,10 @@ impl<'c> Transport<'c> {
             return Err(Error::new("SSH packet encryption failed"));
         }
         b.extend_from_slice(&mac[..tag]);
-        self.send_seq = self.send_seq.wrapping_add(1);
+        self.send_seq = self
+            .send_seq
+            .checked_add(1)
+            .ok_or_else(|| Error::new("SSH send sequence limit reached without re-key"))?;
         let result = self.send_raw(&b);
         b.clear();
         self.sbuf = b;
@@ -269,7 +272,9 @@ impl<'c> Transport<'c> {
                     omt_sys::openssl::safe::cleanse(&mut self.rbuf[..total + tag]);
                     self.rbuf.drain(..total + tag);
                     self.pkt_len = None;
-                    self.recv_seq = self.recv_seq.wrapping_add(1);
+                    self.recv_seq = self.recv_seq.checked_add(1).ok_or_else(|| {
+                        Error::new("SSH receive sequence limit reached without re-key")
+                    })?;
                     return Ok(Recv::Packet);
                 }
             }

@@ -494,6 +494,18 @@ fn session(
                             )));
                             break;
                         }
+                        log.note(status.video(
+                            VideoState::Retrying,
+                            &sanitize_detail(e.message()),
+                            &described,
+                        ));
+                        wait_with_heartbeat(
+                            RECOVER_BACKOFF_MS * u64::from(attempts),
+                            status,
+                            Some(connector),
+                            stop,
+                            log,
+                        );
                         continue;
                     }
                     reconnects += 1;
@@ -543,6 +555,8 @@ fn session(
             break;
         } else if now_ms() >= last_frame {
             log.note(status.video(VideoState::Retrying, "Waiting for video frames.", &described));
+        } else {
+            log.note(status.heartbeat(&described));
         }
     }
 
@@ -556,6 +570,7 @@ pub fn run(o: &PlayOptions, status: &Arc<PlaybackStatus>, stop: &'static AtomicB
     let direct = o.target.starts_with("omt://");
     let mut log = StatusLog::default();
     let none = Connector::none();
+    let mut idle_misses: u32 = 0;
     while !stopped(stop) {
         if !direct && !discovery::transport_available() {
             log.note(status.video(
@@ -575,15 +590,24 @@ pub fn run(o: &PlayOptions, status: &Arc<PlaybackStatus>, stop: &'static AtomicB
             wait_with_heartbeat(1000, status, None, stop, &mut log);
             continue;
         };
-        if let Err(failure) = session(o, &hdmi, status, stop, &mut log)
-            && !stopped(stop)
-        {
-            log.note(status.video(
-                VideoState::Retrying,
-                &sanitize_detail(failure.message()),
-                &hdmi.describe(),
-            ));
-            wait_with_heartbeat(o.retry_ms, status, Some(&hdmi), stop, &mut log);
+        match session(o, &hdmi, status, stop, &mut log) {
+            Ok(()) => {
+                idle_misses = 0;
+            }
+            Err(failure) if !stopped(stop) => {
+                // Back off slightly during multi-day idle waits so we do not
+                // churn hundreds of thousands of D-Bus/Avahi connections,
+                // while keeping new stream detection within a few seconds.
+                idle_misses = idle_misses.saturating_add(1);
+                let delay = if idle_misses >= 10 { o.retry_ms.max(5000) } else { o.retry_ms };
+                log.note(status.video(
+                    VideoState::Retrying,
+                    &sanitize_detail(failure.message()),
+                    &hdmi.describe(),
+                ));
+                wait_with_heartbeat(delay, status, Some(&hdmi), stop, &mut log);
+            }
+            Err(_) => {}
         }
     }
     log.note(status.stopped("Playback stopped."));

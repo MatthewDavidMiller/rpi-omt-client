@@ -13,6 +13,9 @@ use crate::idct::{mulhi, sat8};
 #[inline(always)]
 pub(crate) fn uyvy_row(luma: &[u8], blue: &[u8], red: &[u8], width: usize, out: &mut [u8]) {
     let pairs = width / 2;
+    let luma = &luma[..pairs * 2];
+    let blue = &blue[..pairs];
+    let red = &red[..pairs];
     let out = &mut out[..pairs * 4];
     for (pair, o) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         o[0] = blue[pair];

@@ -212,7 +212,7 @@ struct Shared {
     state: Mutex<PoolState>,
     start: Condvar,
     finished: Condvar,
-    next: AtomicUsize,
+    next: Padded<AtomicUsize>,
     failed: AtomicBool,
 }
 
@@ -302,7 +302,7 @@ impl Decoder {
             state: Mutex::new(PoolState { generation: 0, running: 0, shutdown: false, job: None }),
             start: Condvar::new(),
             finished: Condvar::new(),
-            next: AtomicUsize::new(0),
+            next: Padded(AtomicUsize::new(0)),
             failed: AtomicBool::new(false),
         });
         let mut decoder = Self {
@@ -547,7 +547,9 @@ impl Decoder {
             decode_claimed(shared, &job, 0);
         } else {
             // The job is published under the lock the workers wake on, which
-            // orders every write above before their first claim.
+            // orders every write above before their first claim. An RAII guard
+            // guarantees workers finish before the caller's buffers drop even
+            // if thread 0 unwinds.
             {
                 let mut state = lock(&shared.state);
                 state.job = Some(job);
@@ -555,14 +557,8 @@ impl Decoder {
                 state.generation += 1;
                 shared.start.notify_all();
             }
+            let _guard = JobGuard(shared);
             decode_claimed(shared, &job, 0);
-            let mut state = lock(&shared.state);
-            while state.running > 0 {
-                state = shared.finished.wait(state).unwrap_or_else(PoisonError::into_inner);
-            }
-            // No worker holds the job past this point; the output buffers it
-            // points into are released when this call returns.
-            state.job = None;
         }
         if shared.failed.load(Ordering::Relaxed) { Err(Status::CorruptStream) } else { Ok(()) }
     }
@@ -591,6 +587,37 @@ fn take_stream<'a>(input: &'a [u8], cursor: &mut usize) -> Result<&'a [u8], Stat
     Ok(data)
 }
 
+struct JobGuard<'a>(&'a Shared);
+
+impl Drop for JobGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        while state.running > 0 {
+            state = self.0.finished.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state.job = None;
+    }
+}
+
+struct WorkerGuard<'a> {
+    shared: &'a Shared,
+    done: bool,
+}
+
+impl Drop for WorkerGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.shared.failed.store(true, Ordering::Relaxed);
+            self.shared.next.store(self.shared.slices.len(), Ordering::Relaxed);
+            let mut state = lock(&self.shared.state);
+            state.running -= 1;
+            if state.running == 0 {
+                self.shared.finished.notify_one();
+            }
+        }
+    }
+}
+
 fn worker_main(shared: &Shared, index: usize) {
     let mut seen = 0;
     let mut state = lock(&shared.state);
@@ -604,9 +631,12 @@ fn worker_main(shared: &Shared, index: usize) {
         seen = state.generation;
         let job = state.job;
         drop(state);
+        let mut guard = WorkerGuard { shared, done: false };
         if let Some(job) = job {
             decode_claimed(shared, &job, index);
         }
+        guard.done = true;
+        drop(guard);
         state = lock(&shared.state);
         state.running -= 1;
         if state.running == 0 {

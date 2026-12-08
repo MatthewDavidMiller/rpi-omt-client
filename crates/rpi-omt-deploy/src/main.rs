@@ -506,6 +506,10 @@ fn build_connection(c: &Cli, s: &mut Secrets) -> Run<Connection> {
     if c.interactive_secrets && c.key.is_none() && !s.0[PASSWORD].is_set() {
         s.0[PASSWORD] = prompt("SSH password: ")?;
     }
+    if c.interactive_secrets && c.key.is_some() && !s.0[KEY_PASSPHRASE].is_set() {
+        let v = prompt("SSH key passphrase (empty if unencrypted): ")?;
+        s.0[KEY_PASSPHRASE] = if v.is_empty() { Secret::absent() } else { v };
+    }
     if c.interactive_secrets && !s.0[SUDO_PASSWORD].is_set() {
         let v = prompt("sudo password (empty if passwordless): ")?;
         s.0[SUDO_PASSWORD] = if v.is_empty() { Secret::absent() } else { v };

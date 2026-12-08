@@ -141,6 +141,9 @@ cleanup() {
     rmdir "${SCRATCH_DIR}" 2>/dev/null || true
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 SECONDS=0
 
 section() {
@@ -221,7 +224,7 @@ start_packet_captures() {
     if [[ "${CAPTURE_PCAP}" == "1" ]]; then
         PCAP_CAPTURE_SECONDS="${capture_seconds}"
         timeout --signal=INT --kill-after=2 "${capture_seconds}" \
-            tcpdump -i any -n -s 0 -U -C 64 -W 1 -w "${PCAP_CAPTURE_BASE}" \
+            tcpdump -i any -n -s 0 -U -C 8 -W 1 -w "${PCAP_CAPTURE_BASE}" \
             2> "${PCAP_STATS}" &
         PCAP_PID="$!"
     else
@@ -288,7 +291,7 @@ publish_pcap() {
             capture_status="invalid"
         elif [[ "${PCAP_EXIT_STATUS}" == "124" ]]; then
             capture_status="time_limit"
-        elif [[ "${PCAP_EXIT_STATUS}" == "0" ]] && (( size_bytes >= 63000000 )); then
+        elif [[ "${PCAP_EXIT_STATUS}" == "0" ]] && (( size_bytes >= 7900000 )); then
             capture_status="size_limit"
         elif [[ "${PCAP_EXIT_STATUS}" == "0" ]]; then
             capture_status="complete"

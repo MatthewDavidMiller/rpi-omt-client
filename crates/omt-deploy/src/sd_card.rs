@@ -61,7 +61,13 @@ pub fn boot_partition_problem(boot: &str) -> Option<&'static str> {
 }
 
 pub fn wpa_supplicant_config(s: &SdSettings) -> Result<String> {
-    let psk = derive_wpa_psk(&s.wifi_ssid, &s.wifi_password).map_err(Error::new)?;
+    let pw = s.wifi_password.text();
+    let psk = if pw.len() == 64 && pw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        crate::core::Secret::new(&pw.to_ascii_lowercase())
+    } else {
+        derive_wpa_psk(&s.wifi_ssid, &s.wifi_password)
+    }
+    .map_err(Error::new)?;
     Ok(format!(
         "country={}\nnetwork={{\n    key_mgmt=WPA-PSK\n    ssid={}\n    psk={}\n}}\n",
         s.country,

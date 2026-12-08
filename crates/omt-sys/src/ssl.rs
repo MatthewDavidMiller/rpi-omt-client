@@ -33,6 +33,10 @@ pub const SSL_VERIFY_PEER: c_int = 1;
 pub const SSL_CTRL_SET_TLSEXT_HOSTNAME: c_int = 55;
 pub const TLSEXT_NAMETYPE_HOST_NAME: c_long = 0;
 pub const SSL_R_UNEXPECTED_EOF_WHILE_READING: c_ulong = 294;
+pub const ERR_LIB_SSL: c_ulong = 20;
+pub const ERR_LIB_OFFSET: u32 = 23;
+pub const ERR_LIB_MASK: c_ulong = 0xFF;
+pub const ERR_SYSTEM_FLAG: c_ulong = 0x8000_0000;
 pub const ERR_REASON_MASK: c_ulong = 0x7F_FFFF;
 pub const X509_V_OK: c_long = 0;
 
@@ -299,12 +303,16 @@ pub mod safe {
             // argument allocates a new certificate.
             let x = unsafe { d2i_X509(ptr::null_mut(), &raw mut p, len) };
             if x.is_null() {
+                clear_errors();
                 return false;
             }
             // SAFETY: the context is live; the store is borrowed from it.
             let store = unsafe { SSL_CTX_get_cert_store(self.0.as_ptr()) };
             // SAFETY: the store takes its own reference to the certificate.
             let ok = !store.is_null() && unsafe { X509_STORE_add_cert(store, x) } == 1;
+            if !ok {
+                clear_errors();
+            }
             // SAFETY: our reference is released once.
             unsafe { X509_free(x) };
             ok
@@ -401,12 +409,14 @@ pub mod safe {
 
         /// `Done(1)` once the handshake has completed.
         pub fn handshake(&mut self) -> Io {
+            clear_errors();
             // SAFETY: the connection is live.
             let rc = unsafe { SSL_do_handshake(self.ssl.as_ptr()) };
             if rc == 1 { Io::Done(1) } else { self.classify(rc.min(0)) }
         }
 
         pub fn read(&mut self, buf: &mut [u8]) -> Io {
+            clear_errors();
             let n = c_int::try_from(buf.len()).unwrap_or(c_int::MAX);
             // SAFETY: `buf` is writable for at least `n` bytes.
             let rc = unsafe { SSL_read(self.ssl.as_ptr(), buf.as_mut_ptr().cast(), n) };
@@ -417,6 +427,7 @@ pub mod safe {
             if buf.is_empty() {
                 return Io::Done(0);
             }
+            clear_errors();
             let n = c_int::try_from(buf.len()).unwrap_or(c_int::MAX);
             // SAFETY: `buf` is readable for at least `n` bytes; the context
             // allows a moving write buffer, so a retry may pass a new slice.
@@ -443,6 +454,7 @@ pub mod safe {
         /// A client read that tells a clean (or unannounced) end of stream
         /// apart from a failure: `Done(0)` is the end.
         pub fn read_client(&mut self, buf: &mut [u8]) -> Io {
+            clear_errors();
             let n = c_int::try_from(buf.len()).unwrap_or(c_int::MAX);
             // SAFETY: `buf` is writable for at least `n` bytes.
             let rc = unsafe { SSL_read(self.ssl.as_ptr(), buf.as_mut_ptr().cast(), n) };
@@ -454,14 +466,23 @@ pub mod safe {
             match code {
                 SSL_ERROR_WANT_READ => Io::WantRead,
                 SSL_ERROR_WANT_WRITE => Io::WantWrite,
-                SSL_ERROR_ZERO_RETURN | SSL_ERROR_SYSCALL => {
+                SSL_ERROR_ZERO_RETURN => {
                     clear_errors();
                     Io::Done(0)
+                }
+                SSL_ERROR_SYSCALL => {
+                    // Only a bare EOF (rc == 0 with no queued error) is a clean
+                    // unannounced close; I/O errors like ECONNRESET must fail.
+                    // SAFETY: reads the calling thread's error queue.
+                    let e = unsafe { ERR_peek_error() };
+                    if rc == 0 && e == 0 { Io::Done(0) } else { Io::Closed }
                 }
                 SSL_ERROR_SSL => {
                     // SAFETY: reads the calling thread's error queue.
                     let e = unsafe { ERR_peek_error() };
-                    if e & ERR_REASON_MASK == SSL_R_UNEXPECTED_EOF_WHILE_READING {
+                    let is_ssl_lib = e & ERR_SYSTEM_FLAG == 0
+                        && ((e >> ERR_LIB_OFFSET) & ERR_LIB_MASK) == ERR_LIB_SSL;
+                    if is_ssl_lib && (e & ERR_REASON_MASK) == SSL_R_UNEXPECTED_EOF_WHILE_READING {
                         clear_errors();
                         Io::Done(0)
                     } else {

@@ -58,7 +58,8 @@ cleanup() {
     wait "${watch_pid}" 2>/dev/null || true
     rm -f -- "${watch_ready}"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 0' INT TERM HUP
 watch_established=false
 for _attempt in $(seq 1 100); do
     if grep -Fq 'Watches established.' "${watch_ready}"; then
@@ -81,6 +82,10 @@ if [[ -s "${request_file}" ]]; then
 fi
 
 while IFS= read -r -u "${watch_fd}" _event; do
+    # Coalesce any burst of queued close_write events before running the action.
+    while IFS= read -r -t 0 -u "${watch_fd}" _extra; do
+        :
+    done
     run_action
 done
 logger -t "omt-client-${kind}" "persistent inotify watch exited"

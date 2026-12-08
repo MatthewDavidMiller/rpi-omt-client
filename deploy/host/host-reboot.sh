@@ -21,7 +21,7 @@ fi
 
 REQUEST_FILE="${OMT_REBOOT_REQUEST_FILE:-/var/lib/omt-client/host-actions/reboot.request}"
 RESULT_FILE="${OMT_REBOOT_RESULT_FILE:-/var/lib/omt-client/host-actions/reboot.result}"
-LOCK_FILE="${OMT_REBOOT_LOCK_FILE:-/run/lock/omt-client-reboot.lock}"
+LOCK_FILE="${OMT_REBOOT_LOCK_FILE:-/run/omt-client-reboot.lock}"
 LAST_ACCEPTED_FILE="${OMT_REBOOT_LAST_ACCEPTED_FILE:-/var/lib/omt-client/host-actions/last-accepted}"
 EXPECTED_UID="${OMT_UID:?OMT_UID is required}"
 EXPECTED_GID="${OMT_GID:?OMT_GID is required}"
@@ -59,7 +59,7 @@ publish_result() {
 }
 
 before="$(stat -c '%d:%i:%s:%F:%u:%g:%a' -- "${REQUEST_FILE}" 2>/dev/null || true)"
-[[ "${before}" =~ ^[0-9]+:[0-9]+:([0-9]+):regular\ file:${EXPECTED_UID}:${EXPECTED_GID}:600$ ]] || {
+[[ "${before}" =~ ^[0-9]+:[0-9]+:([0-9]+):regular\ (empty\ )?file:${EXPECTED_UID}:${EXPECTED_GID}:600$ ]] || {
     echo "unsafe reboot request file" >&2
     exit 1
 }
