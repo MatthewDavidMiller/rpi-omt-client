@@ -19,7 +19,7 @@ set -eu
 export LC_ALL=C
 umask 022
 
-SUPPORTED_ALPINE_SERIES=3.24
+SUPPORTED_ALPINE_SERIES=3.25
 SETUP_COMPLETE_MARKER="=== Alpine sys install complete ==="
 
 # Reputable US HTTPS Alpine mirrors. Keep this list identical in
@@ -221,10 +221,21 @@ free_boot_media() {
     if command -v copy-modloop >/dev/null 2>&1 &&
         command -v rc-service >/dev/null 2>&1 &&
         rc-service -q modloop status; then
-        DO_UMOUNT=1 copy-modloop || {
-            echo "ERROR: copy-modloop failed; leaving the boot media mounted." >&2
-            return 1
-        }
+        if ! DO_UMOUNT=1 copy-modloop; then
+            # Alpine 3.25's copy-modloop runs `rm -r /lib/modules` after
+            # `rc-service modloop stop` has already removed the symlink,
+            # aborting under `set -e` right before moving `/lib/modules.tmp`
+            # into place. Finish the move when modloop really is stopped and
+            # the copied modules are staged in `/lib/modules.tmp`.
+            if ! rc-service -q modloop status &&
+                [ -d /lib/modules.tmp ] &&
+                [ ! -e /lib/modules ] && [ ! -L /lib/modules ]; then
+                mv /lib/modules.tmp /lib/modules
+            else
+                echo "ERROR: copy-modloop failed; leaving the boot media mounted." >&2
+                return 1
+            fi
+        fi
     fi
     # copy-modloop only releases the media backing /.modloop. Unmount whatever
     # else on this disk is still mounted, deepest path first. Match partitions
@@ -306,6 +317,7 @@ install_wpa_config_from() {
     # when roaming an existing profile. Replace every per-network value too so
     # a dual-band SSID cannot fall back to 2.4 GHz after a disconnect.
     awk -v freq_list="${WIFI_FREQ_LIST}" '
+        { sub(/\r$/, "") }
         /^[ \t]*country[ \t]*=/ {
             sub(/^[ \t]*country[ \t]*=[ \t]*/, "")
             if ($0 != "") { country = $0 }
@@ -686,7 +698,7 @@ fi
 # SD card reader.
 echo "Installing the packages the persistent root needs to stay reachable..."
 apk add --root /mnt/omt-newroot --no-cache \
-    openssh openssh-server openssh-sftp-server openssh-keygen
+    openssh openssh-server openssh-server-common-openrc openssh-sftp-server openssh-keygen
 if [ "${WIFI_ENABLED}" = yes ]; then
     echo "Adding Wi-Fi firmware and supplicant so ${WIFI_IFACE} comes back after reboot..."
     # wireless-regdb is what makes the country= written above mean anything:
@@ -695,7 +707,7 @@ if [ "${WIFI_ENABLED}" = yes ]; then
     # rest of 5 GHz cannot be initiated on. The board still associates -- on
     # 2.4 GHz, at a fraction of the throughput OMT video needs.
     apk add --root /mnt/omt-newroot --no-cache \
-        wpa_supplicant iw linux-firmware-brcm wireless-regdb
+        wpa_supplicant iw linux-firmware-brcm wireless-regdb wpa_supplicant-openrc
 
     # Fall back to the firmware this board is running right now.
     #
@@ -755,6 +767,19 @@ fi
 if [ -d /etc/doas.d ]; then
     mkdir -p /mnt/omt-newroot/etc/doas.d
     cp -a /etc/doas.d/. /mnt/omt-newroot/etc/doas.d/ 2>/dev/null || true
+fi
+
+# Ensure the network and SSH OpenRC services are enabled in the persistent root
+# even if setup-disk did not carry over the live runlevel symlinks.
+mkdir -p /mnt/omt-newroot/etc/runlevels/boot /mnt/omt-newroot/etc/runlevels/default
+if [ -x /mnt/omt-newroot/etc/init.d/networking ]; then
+    ln -sf /etc/init.d/networking /mnt/omt-newroot/etc/runlevels/boot/networking
+fi
+if [ -x /mnt/omt-newroot/etc/init.d/sshd ]; then
+    ln -sf /etc/init.d/sshd /mnt/omt-newroot/etc/runlevels/default/sshd
+fi
+if [ "${WIFI_ENABLED}" = yes ] && [ -x /mnt/omt-newroot/etc/init.d/wpa_supplicant ]; then
+    ln -sf /etc/init.d/wpa_supplicant /mnt/omt-newroot/etc/runlevels/boot/wpa_supplicant
 fi
 
 # Prove the new root can get back on the network before anyone reboots into

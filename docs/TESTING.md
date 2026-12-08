@@ -333,7 +333,7 @@ repository, no `/dev/dri`, and no `/dev/snd`. Validating against a host that was
 prepared by hand hides exactly the bugs this tier exists to catch, so reflash
 or reset the card rather than reusing a previously deployed one.
 
-Before release, validate on a clean Alpine 3.24 aarch64 `sys` installation on
+Before release, validate on a clean Alpine 3.25 aarch64 `sys` installation on
 **each supported board** — Pi 5 and Pi 4 Model B. The boards differ in RAM and
 decode throughput, so a pass on one is not evidence for another:
 

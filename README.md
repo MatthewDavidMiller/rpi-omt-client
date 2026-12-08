@@ -7,7 +7,7 @@ and a self-contained deployer for Linux and Windows. Everything is first-party
 Rust with no third-party crates; OpenSSL is the only third-party library.
 
 The supported appliance hosts are the Raspberry Pi 5 and Raspberry Pi 4
-Model B, each running Alpine Linux 3.24 aarch64 in persistent `sys` mode. The
+Model B, each running Alpine Linux 3.25 aarch64 in persistent `sys` mode. The
 installer verifies the operating system, architecture, board model, and a
 persistent root filesystem before it changes anything.
 

@@ -427,13 +427,13 @@ pub fn require_supported_appliance(output: &str) -> Result<()> {
     let line = |n| nth_line(output, n);
     let ok = line(0) == Some("aarch64")
         && line(1) == Some("alpine")
-        && line(2).is_some_and(|r| r.starts_with("3.24."))
+        && line(2).is_some_and(|r| r.starts_with("3.25."))
         && line(3).is_some_and(is_supported_board);
     if ok {
         Ok(())
     } else {
         Err(Error::new(
-            "remote host must run Alpine Linux 3.24 aarch64 on a Raspberry Pi 5 or Raspberry Pi 4 \
+            "remote host must run Alpine Linux 3.25 aarch64 on a Raspberry Pi 5 or Raspberry Pi 4 \
              Model B",
         ))
     }

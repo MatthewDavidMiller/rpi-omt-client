@@ -24,7 +24,7 @@ forbid() {
 require 'uname -m.*aarch64' "installer must require aarch64"
 require 'ID:-.*alpine' "installer must require Alpine"
 require 'alpine-release.*SUPPORTED_ALPINE_SERIES' "installer must pin the validated Alpine branch"
-require 'SUPPORTED_ALPINE_SERIES=3\.24' "the validated Alpine branch is 3.24"
+require 'SUPPORTED_ALPINE_SERIES=3\.25' "the validated Alpine branch is 3.25"
 require 'host_board_profile "\$\{PI_MODEL\}"' "installer must gate on the shared board table"
 require 'docker info' "the installer must wait for dockerd to serve before using it"
 # `set -o pipefail` turns a writer's SIGPIPE into a script-killing 141 with no

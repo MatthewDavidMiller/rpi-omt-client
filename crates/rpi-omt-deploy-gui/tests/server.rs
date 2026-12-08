@@ -73,7 +73,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 
 fn make_boot_partition(dir: &std::path::Path) {
     fs::create_dir_all(dir.join("boot")).unwrap();
-    fs::write(dir.join(".alpine-release"), "alpine-rpi-3.24.2\n").unwrap();
+    fs::write(dir.join(".alpine-release"), "alpine-rpi-3.25.0\n").unwrap();
     fs::write(dir.join("config.txt"), "[all]\n").unwrap();
 }
 
