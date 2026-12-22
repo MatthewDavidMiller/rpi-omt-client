@@ -74,12 +74,13 @@ fn read_browser_item(m: &Message) -> Option<BrowserItem<'_>> {
 
 /// Found carries `iissssisqaayu`: the browser item's five leading fields,
 /// then host, address protocol, address, port, the TXT records, and flags.
-fn resolved_source(m: &Message) -> Option<(String, crate::channel::Endpoint)> {
+fn resolved_source(m: &Message) -> Option<(i32, i32, String, crate::channel::Endpoint)> {
     if m.signature() != "iissssisqaayu" {
         return None;
     }
     let mut r = m.reader();
-    let _ = (r.i32(), r.i32());
+    let interface = r.i32();
+    let protocol = r.i32();
     let name = r.string();
     let _ = (r.string(), r.string(), r.string(), r.i32());
     let address = r.string();
@@ -89,7 +90,11 @@ fn resolved_source(m: &Message) -> Option<(String, crate::channel::Endpoint)> {
     if r.failed || r.pos != r.end || !is_valid_source_name(name) {
         return None;
     }
-    Some((name.to_owned(), endpoint_from_parts(address, port)?))
+    Some((interface, protocol, name.to_owned(), endpoint_from_parts(address, port)?))
+}
+
+fn is_ipv4_endpoint(ep: &crate::channel::Endpoint) -> bool {
+    ep.host.parse::<std::net::Ipv4Addr>().is_ok()
 }
 
 fn reply_path(reply: &Message) -> Option<String> {
@@ -121,7 +126,9 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
         return;
     };
     let mut resolvers: Vec<String> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
+    let mut seen: Vec<(i32, i32, String)> = Vec::new();
+    let mut removed: Vec<(i32, i32, String)> = Vec::new();
+    let mut origins: Vec<(String, i32, i32)> = Vec::new();
     // The timer fired, the bus closed, or a message failed to decode.
     while let Ok(m) = bus.next(deadline_ms) {
         if is_signal(&m, BROWSER_INTERFACE, "ItemNew") {
@@ -129,8 +136,12 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
                 && let Some(item) = read_browser_item(&m)
                 && item.kind == SERVICE_TYPE
             {
-                if let Some(pos) = removed.iter().position(|n| n == item.name) {
+                let key = (item.interface, item.protocol, item.name.to_owned());
+                if let Some(pos) = removed.iter().position(|r| r == &key) {
                     removed.swap_remove(pos);
+                }
+                if seen.contains(&key) {
+                    continue;
                 }
                 let args = [
                     Arg::I32(item.interface),
@@ -153,25 +164,56 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
                     .ok()
                     .and_then(|reply| reply_path(&reply))
                 {
+                    if item.name.len() <= SOURCE_NAME_MAX_BYTES && seen.len() < MAX_RESOLVERS {
+                        seen.push(key);
+                    }
                     resolvers.push(path);
                 }
             }
         } else if is_signal(&m, BROWSER_INTERFACE, "ItemRemove") {
             if let Some(item) = read_browser_item(&m) {
-                out.remove(item.name);
+                let key = (item.interface, item.protocol, item.name.to_owned());
+                if let Some(pos) = seen.iter().position(|s| s == &key) {
+                    seen.swap_remove(pos);
+                }
+                // Only remove the resolved entry if it came from the same
+                // (interface, protocol) tuple so an IPv6 or secondary-NIC
+                // expiry cannot wipe out a working IPv4 endpoint.
+                if let Some(pos) = origins.iter().position(|(n, iface, proto)| {
+                    n == item.name && *iface == item.interface && *proto == item.protocol
+                }) {
+                    origins.swap_remove(pos);
+                    out.remove(item.name);
+                }
                 if removed.len() < MAX_REMOVED
                     && item.name.len() <= SOURCE_NAME_MAX_BYTES
-                    && !removed.iter().any(|n| n == item.name)
+                    && !removed.iter().any(|r| r == &key)
                 {
-                    removed.push(item.name.to_owned());
+                    removed.push(key);
                 }
             }
         } else if is_signal(&m, RESOLVER_INTERFACE, "Found")
-            && let Some((name, endpoint)) = resolved_source(&m)
-            && !removed.contains(&name)
+            && let Some((interface, protocol, name, endpoint)) = resolved_source(&m)
+            && !removed.iter().any(|(i, p, n)| *i == interface && *p == protocol && n == &name)
             && out.len() < capacity
         {
-            let _ = out.put(&name, &endpoint);
+            // Prefer IPv4 over IPv6 when both resolve for the same source name:
+            // the appliance disables IPv6 SLAAC/RA, so an IPv6 announcement
+            // arriving later must not overwrite a reachable IPv4 endpoint.
+            let existing = out.items.iter().find(|s| s.name == name);
+            if existing.is_some_and(|s| is_ipv4_endpoint(&s.endpoint))
+                && !is_ipv4_endpoint(&endpoint)
+            {
+                continue;
+            }
+            if out.put(&name, &endpoint) {
+                if let Some(entry) = origins.iter_mut().find(|(n, _, _)| n == &name) {
+                    entry.1 = interface;
+                    entry.2 = protocol;
+                } else {
+                    origins.push((name, interface, protocol));
+                }
+            }
         }
     }
     // Avahi keeps browser and resolver objects alive until freed. The frees

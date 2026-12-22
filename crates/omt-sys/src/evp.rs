@@ -1152,6 +1152,9 @@ pub mod safe {
                     return None;
                 }
             }
+            if len > buf.len() {
+                return None;
+            }
             buf.truncate(len);
             Some(buf)
         }

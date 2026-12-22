@@ -46,6 +46,7 @@ HEADERS = {
         "sys/mman.h",
         "sys/socket.h",
         "netinet/in.h",
+        "netinet/tcp.h",
     ],
     # xf86drmMode.h names the connection state and the plane types, which
     # the kernel uapi leaves as bare property values.

@@ -256,13 +256,14 @@ impl Playback {
         self.cache.clear();
     }
 
-    /// Ensures the receiver is running whenever a source target is configured.
-    /// Called periodically by the web server loop so an unexpected receiver
-    /// exit (e.g. during a multi-day idle period) recovers automatically.
+    /// Ensures the receiver is running and responsive whenever a source target
+    /// is configured. Called periodically by the web server loop so an
+    /// unexpected exit or a hung receiver (e.g. during a multi-day idle
+    /// period) recovers automatically.
     pub fn supervise_receiver(&self) {
-        if !matches!(state::read_source(&self.settings.source_target_file), Ok(Some(_))) {
+        let Ok(Some(target)) = state::read_source(&self.settings.source_target_file) else {
             return;
-        }
+        };
         let status = control(&self.settings, "status", 5.0);
         if status.returncode == Some(3) {
             eprintln!("omt-web watchdog: receiver stopped unexpectedly; restarting");
@@ -272,6 +273,33 @@ impl Playback {
                     "omt-web watchdog: receiver restart failed: {}",
                     started.failure_detail()
                 );
+            }
+            return;
+        }
+        if !status.succeeded() {
+            return;
+        }
+        // If the receiver process is alive but its status document exists and
+        // has gone stale far beyond the dashboard threshold, restart it so a
+        // wedged process cannot sit idle indefinitely.
+        let hang_stale_s = self.settings.playback_status_stale_s.saturating_mul(6).max(60);
+        if let Ok(Some(data)) = fsio::read_bounded(&self.settings.playback_status_file, 4096) {
+            let healthy = std::str::from_utf8(&data)
+                .ok()
+                .and_then(|text| status_record_valid(text, &target.value, hang_stale_s))
+                .is_some();
+            if !healthy {
+                eprintln!(
+                    "omt-web watchdog: receiver status stale or invalid for over {hang_stale_s}s; \
+                     restarting"
+                );
+                let restarted = control(&self.settings, "restart", self.settings.control_timeout_s);
+                if !restarted.succeeded() {
+                    eprintln!(
+                        "omt-web watchdog: receiver restart failed: {}",
+                        restarted.failure_detail()
+                    );
+                }
             }
         }
     }

@@ -185,6 +185,7 @@ impl<'c> Session<'c> {
         cancel: Option<&Cancel>,
     ) -> Result<()> {
         let Err(sftp_error) = sftp::upload(self, src, remote, cancel) else { return Ok(()) };
+        sys::check_cancel(cancel)?;
         let fallback = src.rewind().and_then(|()| channel::shell_upload(self, src, remote, cancel));
         fallback.map_err(|shell_error| {
             Error::new(format!(

@@ -121,16 +121,19 @@ impl Sftp<'_, '_> {
         }
     }
 
-    fn finish(&mut self) {
+    fn finish(&mut self, cancel: Option<&Cancel>) {
         if !self.ch.opened {
             return;
         }
         if self.ch.eof().is_ok() {
             self.ch.close();
         }
+        if sys::cancelled(cancel) {
+            return;
+        }
         // Let the server's CLOSE arrive so the next channel starts clean.
         let until = now_ms() + 5000;
-        while !self.ch.close_received && now_ms() < until {
+        while !self.ch.close_received && !sys::cancelled(cancel) && now_ms() < until {
             if self.ch.poll(100).is_err() {
                 break;
             }
@@ -148,7 +151,7 @@ pub fn upload(
     let ch = Channel::open(s, true, false, MAX_PACKET * 2 + LOCAL_WINDOW as usize)?;
     let mut f = Sftp { ch, packet: Vec::new(), next_id: 0 };
     let result = upload_on(&mut f, src, remote, cancel);
-    f.finish();
+    f.finish(cancel);
     result
 }
 

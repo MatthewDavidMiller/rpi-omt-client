@@ -520,7 +520,9 @@ fn wait_for_reboot<'c>(
                 saw_down[i] = true;
                 continue;
             };
-            match read_boot_id(&mut s, cancel) {
+            let result = read_boot_id(&mut s, cancel);
+            sys::check_cancel(cancel)?;
+            match result {
                 Ok(id) if id != previous_boot_id => return Ok(s),
                 Err(_) if saw_down[i] => return Ok(s),
                 _ => {}
@@ -1155,7 +1157,13 @@ pub fn deploy(
     let install_script = shell_quote(&format!("printf 'n\\n' | {installer}"));
     let inner = privileged_command(c, &format!("sh -c {install_script}"));
     let r = s.run(&format!("{chmod} && {inner}"), &input.0, cancel)?;
-    require_success(&r, "Remote installer")?;
+    if !r.success() {
+        let [a, b, d] = connection_secrets(c);
+        return Err(fail_with_detail(
+            "Remote installer failed",
+            &redact(&r.combined(), &[a, b, d, c.bootstrap_root_password.text()]),
+        ));
+    }
     // Whether the installer started the container itself rather than leaving
     // it for the reboot: only then can the first-start banner already
     // exist.
@@ -1188,13 +1196,16 @@ pub fn deploy(
             }
             report(p, "Appliance is running.");
         }
-        Err(wait_error) => report(
-            p,
-            &format!(
-                "Install succeeded, but the appliance did not start within the wait: {wait_error}. \
-                 Check `sudo rc-service omt-client status` on the Pi."
-            ),
-        ),
+        Err(wait_error) => {
+            sys::check_cancel(cancel)?;
+            report(
+                p,
+                &format!(
+                    "Install succeeded, but the appliance did not start within the wait: \
+                     {wait_error}. Check `sudo rc-service omt-client status` on the Pi."
+                ),
+            );
+        }
     }
     report(p, "Deployment complete.");
     Ok(())

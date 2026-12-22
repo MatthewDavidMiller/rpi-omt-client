@@ -455,6 +455,15 @@ pub mod safe {
         Ok(info)
     }
 
+    /// Forces the kernel to re-probe the connector (refreshing EDID/modes
+    /// after standby or hotplug) by calling GETCONNECTOR with zero buffers.
+    pub fn probe_connector(fd: c_int, id: u32) -> io::Result<drm_mode_get_connector> {
+        let mut info = drm_mode_get_connector { connector_id: id, ..Default::default() };
+        // SAFETY: all pointer fields and counts are zero.
+        unsafe { ioctl_with_buffers(fd, DRM_IOCTL_MODE_GETCONNECTOR, &mut info)? };
+        Ok(info)
+    }
+
     /// The connector's possible encoder ids into `encoders`; returns how many
     /// it reports.
     pub fn get_connector_encoders(fd: c_int, id: u32, encoders: &mut [u32]) -> io::Result<u32> {

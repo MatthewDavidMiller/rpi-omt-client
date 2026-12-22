@@ -154,11 +154,17 @@ fn read_chunked(
         let mut size: u64 = 0;
         let mut digits = 0;
         for &ch in &have[..nl] {
-            let Some(v) = char::from(ch).to_digit(16) else { break };
-            if size > (limit as u64 >> 4) + 1 {
-                return Err(too_large(limit));
-            }
-            size = size * 16 + u64::from(v);
+            let Some(v) = char::from(ch).to_digit(16) else {
+                if matches!(ch, b';' | b'\r') {
+                    break;
+                }
+                return Err(malformed());
+            };
+            size = size
+                .checked_mul(16)
+                .and_then(|s| s.checked_add(u64::from(v)))
+                .filter(|&s| s <= limit as u64)
+                .ok_or_else(|| too_large(limit))?;
             digits += 1;
         }
         if digits == 0 {
@@ -169,16 +175,19 @@ fn read_chunked(
             return Ok(()); // trailers are not needed
         }
         let size = usize::try_from(size).map_err(|_| too_large(limit))?;
-        if out.len() + size > limit {
+        if size > limit.saturating_sub(out.len()) {
             return Err(too_large(limit));
         }
-        let need = size + 2;
+        let need = size.checked_add(2).ok_or_else(|| too_large(limit))?;
         while have.len() < need {
             let n = c.read(&mut chunk)?;
             if n == 0 {
                 return Err(early());
             }
             have.extend_from_slice(&chunk[..n]);
+        }
+        if &have[size..need] != b"\r\n" {
+            return Err(malformed());
         }
         out.extend_from_slice(&have[..size]);
         have.drain(..need);

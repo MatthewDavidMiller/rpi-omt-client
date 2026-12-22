@@ -584,12 +584,15 @@ impl AudioWorker {
 // ------------------------------------------------------------ video session
 
 /// Returns `Ok` on a clean end (stop raised), the failure otherwise.
+/// Sets `saw_media` when at least one video frame was presented so the outer
+/// retry loop resets its idle backoff after real playback ends.
 fn session(
     o: &PlayOptions,
     connector: &Hdmi,
     status: &Arc<PlaybackStatus>,
     stop: &'static AtomicBool,
     log: &mut StatusLog,
+    saw_media: &mut bool,
 ) -> Result<(), Error> {
     let endpoint = discovery::resolve(&o.target, RESOLVE_TIMEOUT_MS)
         .ok_or_else(|| Error::new("OMT target was not discovered."))?;
@@ -701,10 +704,11 @@ fn session(
         if let Some(frame) = queue.pop() {
             let interlaced = frame.video.is_some_and(|v| v.flags & 1 != 0);
             let outcome = output.present(&frame);
-            if outcome == Present::Presented
-                && let Some(t) = trace.as_mut()
-            {
-                t.presented(&frame, &output.stamps, dropped);
+            if outcome == Present::Presented {
+                *saw_media = true;
+                if let Some(t) = trace.as_mut() {
+                    t.presented(&frame, &output.stamps, dropped);
+                }
             }
             queue.recycle(frame.buffer);
             match outcome {
@@ -775,7 +779,8 @@ pub fn run(o: &PlayOptions, status: &Arc<PlaybackStatus>, stop: &'static AtomicB
             wait_with_heartbeat(1000, status, None, stop, &mut log);
             continue;
         };
-        match session(o, &hdmi, status, stop, &mut log) {
+        let mut saw_media = false;
+        match session(o, &hdmi, status, stop, &mut log, &mut saw_media) {
             Ok(()) => {
                 idle_misses = 0;
             }
@@ -783,7 +788,11 @@ pub fn run(o: &PlayOptions, status: &Arc<PlaybackStatus>, stop: &'static AtomicB
                 // Back off slightly during multi-day idle waits so we do not
                 // churn hundreds of thousands of D-Bus/Avahi connections,
                 // while keeping new stream detection within a few seconds.
-                idle_misses = idle_misses.saturating_add(1);
+                if saw_media {
+                    idle_misses = 0;
+                } else {
+                    idle_misses = idle_misses.saturating_add(1);
+                }
                 let delay = if idle_misses >= 10 { o.retry_ms.max(5000) } else { o.retry_ms };
                 log.note(status.video(
                     VideoState::Retrying,

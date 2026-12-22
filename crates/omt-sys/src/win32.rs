@@ -408,6 +408,15 @@ pub fn read_secret_line(prompt: &str, limit: usize) -> io::Result<Option<Vec<u8>
     const ENABLE_PROCESSED_INPUT: DWORD = 1;
     const ENABLE_LINE_INPUT: DWORD = 2;
     const ENABLE_ECHO_INPUT: DWORD = 4;
+    struct RestoreMode(HANDLE, DWORD);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            // SAFETY: restores the mode saved before disabling echo.
+            unsafe {
+                SetConsoleMode(self.0, self.1);
+            }
+        }
+    }
     let input = open_console("CONIN$").ok_or_else(last_error)?;
     let output = open_console("CONOUT$").ok_or_else(last_error)?;
     let mut mode: DWORD = 0;
@@ -425,6 +434,7 @@ pub fn read_secret_line(prompt: &str, limit: usize) -> io::Result<Option<Vec<u8>
     {
         return Err(last_error());
     }
+    let restore = RestoreMode(input.0, mode);
     let prompt: Vec<u16> = prompt.encode_utf16().collect();
     write_console(output.0, &prompt);
     let mut buffer = vec![0_u16; 4096];
@@ -434,24 +444,47 @@ pub fn read_secret_line(prompt: &str, limit: usize) -> io::Result<Option<Vec<u8>
         ReadConsoleW(input.0, buffer.as_mut_ptr(), 4096, &raw mut got, std::ptr::null_mut())
     } != 0;
     let read_err = (!ok).then(last_error);
-    let mut n = (got as usize).min(buffer.len());
+    let raw_n = (got as usize).min(buffer.len());
+    let mut overflowed = ok
+        && raw_n == buffer.len()
+        && buffer[raw_n - 1] != u16::from(b'\n')
+        && buffer[raw_n - 1] != u16::from(b'\r');
+    if overflowed {
+        let mut drain = [0_u16; 256];
+        loop {
+            let mut dgot: DWORD = 0;
+            // SAFETY: `drain` is writable for 256 units.
+            let dok = unsafe {
+                ReadConsoleW(input.0, drain.as_mut_ptr(), 256, &raw mut dgot, std::ptr::null_mut())
+            } != 0;
+            let dn = (dgot as usize).min(drain.len());
+            let done = !dok
+                || dn == 0
+                || drain[dn - 1] == u16::from(b'\n')
+                || drain[dn - 1] == u16::from(b'\r');
+            drain.fill(0);
+            std::hint::black_box(&drain);
+            if done {
+                break;
+            }
+        }
+    }
+    let mut n = raw_n;
     while n > 0 && (buffer[n - 1] == u16::from(b'\n') || buffer[n - 1] == u16::from(b'\r')) {
         n -= 1;
     }
     let mut line = String::from_utf16_lossy(&buffer[..n]).into_bytes();
     buffer.fill(0);
     std::hint::black_box(&buffer);
-    // SAFETY: restores the mode read above.
-    unsafe {
-        SetConsoleMode(input.0, mode);
-    }
+    drop(restore);
     write_console(output.0, &[u16::from(b'\r'), u16::from(b'\n')]);
     if let Some(err) = read_err {
         line.fill(0);
         std::hint::black_box(&line);
         return Err(err);
     }
-    if line.len() > limit {
+    overflowed |= line.len() > limit;
+    if overflowed {
         line.fill(0);
         std::hint::black_box(&line);
         return Ok(None);

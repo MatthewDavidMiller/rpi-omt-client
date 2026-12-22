@@ -831,7 +831,7 @@ impl VideoOutput {
         if self.connector_id == 0 {
             return Present::Failed("Invalid DRM connector".to_owned());
         }
-        let (info, modes) = match get_connector(fd, self.connector_id) {
+        let (info, mut modes) = match get_connector(fd, self.connector_id) {
             Ok(x) => x,
             Err(e) => {
                 return Present::Failed(os_detail("Selected HDMI connector is unavailable", &e));
@@ -839,6 +839,25 @@ impl VideoOutput {
         };
         if info.connection != drm::DRM_MODE_CONNECTED {
             return Present::Failed("Selected HDMI connector is unavailable".to_owned());
+        }
+        // After long idle periods, TV standby, or HDMI re-handshakes the
+        // kernel's cached mode list can be empty even while connected. Force
+        // one EDID/connector probe before giving up, and treat a still-empty
+        // list as transient (Failed) so the session retries instead of
+        // permanently latching UnsupportedFormat.
+        if modes.is_empty() {
+            let _ = ds::probe_connector(fd, self.connector_id);
+            if let Ok((probed_info, probed_modes)) = get_connector(fd, self.connector_id) {
+                if probed_info.connection != drm::DRM_MODE_CONNECTED {
+                    return Present::Failed("Selected HDMI connector is unavailable".to_owned());
+                }
+                modes = probed_modes;
+            }
+            if modes.is_empty() {
+                return Present::Failed(
+                    "Selected HDMI connector reported no display modes.".to_owned(),
+                );
+            }
         }
         let Some(crtc) = select_crtc(fd, self.connector_id, &info) else {
             return Present::Failed("Selected HDMI encoder is unavailable".to_owned());

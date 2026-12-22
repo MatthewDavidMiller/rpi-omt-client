@@ -536,10 +536,10 @@ impl Bus {
         timeout_text: &str,
         closed_text: &str,
     ) -> Result<(), Error> {
-        let t = timeout(deadline_ms).ok_or_else(|| Error::new(timeout_text))?;
-        self.stream.set_read_timeout(Some(t))?;
         let mut chunk = [0_u8; 8192];
         loop {
+            let t = timeout(deadline_ms).ok_or_else(|| Error::new(timeout_text))?;
+            self.stream.set_read_timeout(Some(t))?;
             match self.stream.read(&mut chunk) {
                 Ok(0) => return Err(Error::new(closed_text)),
                 Ok(n) => {

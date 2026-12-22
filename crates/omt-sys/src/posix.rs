@@ -65,8 +65,13 @@ pub const SOCK_CLOEXEC: c_int = 0o2_000_000;
 pub const SOL_SOCKET: c_int = 1;
 pub const SO_ERROR: c_int = 4;
 pub const SO_RCVBUF: c_int = 8;
+pub const SO_KEEPALIVE: c_int = 9;
 pub const IPPROTO_IP: c_int = 0;
 pub const IP_TOS: c_int = 1;
+pub const IPPROTO_TCP: c_int = 6;
+pub const TCP_KEEPIDLE: c_int = 4;
+pub const TCP_KEEPINTVL: c_int = 5;
+pub const TCP_KEEPCNT: c_int = 6;
 pub const IPPROTO_IPV6: c_int = 41;
 pub const IPV6_TCLASS: c_int = 67;
 
@@ -405,6 +410,25 @@ pub fn set_dscp(stream: &TcpStream, dscp: u8) {
     let _ = unsafe {
         setsockopt(fd, level, opt, (&raw const tos).cast(), size_of::<c_int>() as socklen_t)
     };
+}
+
+/// Best-effort TCP keepalive so half-open connections left behind by NAT,
+/// Wi-Fi AP, or sender drops are detected promptly over multi-day uptime.
+pub fn set_keepalive(stream: &TcpStream, idle_secs: c_int, intvl_secs: c_int, count: c_int) {
+    use std::os::fd::AsRawFd;
+    let fd = stream.as_raw_fd();
+    let enable: c_int = 1;
+    let len = size_of::<c_int>() as socklen_t;
+    // SAFETY: `fd` is an open socket and each option pointer refers to a live c_int.
+    let _ = unsafe { setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (&raw const enable).cast(), len) };
+    // SAFETY: as above.
+    let _ =
+        unsafe { setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, (&raw const idle_secs).cast(), len) };
+    // SAFETY: as above.
+    let _ =
+        unsafe { setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, (&raw const intvl_secs).cast(), len) };
+    // SAFETY: as above.
+    let _ = unsafe { setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, (&raw const count).cast(), len) };
 }
 
 fn struct_bytes<T: Copy>(value: &T) -> Vec<u8> {

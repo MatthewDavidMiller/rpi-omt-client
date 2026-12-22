@@ -180,6 +180,7 @@ impl Channel {
                     Ok(s)
                 }) {
                 Ok(stream) => {
+                    posix::set_keepalive(&stream, 10, 5, 3);
                     if subscription == FrameType::Audio {
                         posix::set_dscp(&stream, AUDIO_DSCP);
                     }
