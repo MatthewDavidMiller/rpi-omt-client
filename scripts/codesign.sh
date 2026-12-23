@@ -20,8 +20,9 @@ if [ -z "${CODESIGN_NO_TIMESTAMP:-}" ]; then
     set -- "$@" -ts "${CODESIGN_TSA:-http://timestamp.digicert.com}"
 fi
 
-tmp="$(mktemp "${file}.signing.XXXXXX")"
-trap 'rm -f -- "${tmp}"' EXIT
+tmpdir="$(mktemp -d "${file}.signing.XXXXXX")"
+tmp="$tmpdir/signed.exe"
+trap 'rm -rf -- "${tmpdir}"' EXIT
 osslsigncode "$@" -in "$file" -out "$tmp"
 
 # Prove the signature before it replaces the original: it must verify against
@@ -34,5 +35,6 @@ if ! osslsigncode verify -CAfile "$dir/codesign.pem" -in "$tmp" >/dev/null 2>&1;
     exit 1
 fi
 mv "$tmp" "$file"
+rm -rf -- "$tmpdir"
 trap - EXIT
 echo "signed $file"
