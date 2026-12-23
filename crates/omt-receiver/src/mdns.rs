@@ -125,7 +125,7 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
     else {
         return;
     };
-    let mut resolvers: Vec<String> = Vec::new();
+    let mut resolvers: Vec<((i32, i32, String), String)> = Vec::new();
     let mut seen: Vec<(i32, i32, String)> = Vec::new();
     let mut removed: Vec<(i32, i32, String)> = Vec::new();
     let mut origins: Vec<(String, i32, i32)> = Vec::new();
@@ -165,9 +165,9 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
                     .and_then(|reply| reply_path(&reply))
                 {
                     if item.name.len() <= SOURCE_NAME_MAX_BYTES && seen.len() < MAX_RESOLVERS {
-                        seen.push(key);
+                        seen.push(key.clone());
                     }
-                    resolvers.push(path);
+                    resolvers.push((key, path));
                 }
             }
         } else if is_signal(&m, BROWSER_INTERFACE, "ItemRemove") {
@@ -175,6 +175,11 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
                 let key = (item.interface, item.protocol, item.name.to_owned());
                 if let Some(pos) = seen.iter().position(|s| s == &key) {
                     seen.swap_remove(pos);
+                }
+                if let Some(pos) = resolvers.iter().position(|(k, _)| k == &key) {
+                    let (_, path) = resolvers.swap_remove(pos);
+                    let _ =
+                        bus.send_no_reply(SERVICE, &path, RESOLVER_INTERFACE, "Free", deadline_ms);
                 }
                 // Only remove the resolved entry if it came from the same
                 // (interface, protocol) tuple so an IPv6 or secondary-NIC
@@ -195,7 +200,7 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
         } else if is_signal(&m, RESOLVER_INTERFACE, "Found")
             && let Some((interface, protocol, name, endpoint)) = resolved_source(&m)
             && !removed.iter().any(|(i, p, n)| *i == interface && *p == protocol && n == &name)
-            && out.len() < capacity
+            && (out.len() < capacity || out.items.iter().any(|s| s.name == name))
         {
             // Prefer IPv4 over IPv6 when both resolve for the same source name:
             // the appliance disables IPv6 SLAAC/RA, so an IPv6 announcement
@@ -219,7 +224,7 @@ pub(crate) fn browse(deadline_ms: u64, capacity: usize, out: &mut SourceSet) {
     // Avahi keeps browser and resolver objects alive until freed. The frees
     // expect no reply, so teardown never waits on the daemon.
     let teardown = now_ms() + 500;
-    for path in &resolvers {
+    for (_, path) in &resolvers {
         let _ = bus.send_no_reply(SERVICE, path, RESOLVER_INTERFACE, "Free", teardown);
     }
     let _ = bus.send_no_reply(SERVICE, &browser, BROWSER_INTERFACE, "Free", teardown);

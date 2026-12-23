@@ -378,7 +378,7 @@ impl MicroResampler {
             return;
         }
         self.save_last(input, in_frames);
-        self.phase = 0.0;
+        self.phase = 1.0;
     }
 
     /// Resamples `input[..in_frames * channels]` at `speed` (`>= 1.0`) into
@@ -397,14 +397,14 @@ impl MicroResampler {
         if ch == 0 || in_frames == 0 || input.len() < in_frames * ch {
             return 0;
         }
-        let speed = speed.clamp(1.0, 1.02);
-        if speed <= 1.000_1 {
+        if !speed.is_finite() || speed <= 1.000_1 {
             out.clear();
             out.extend_from_slice(&input[..in_frames * ch]);
             self.save_last(input, in_frames);
-            self.phase = 0.0;
+            self.phase = 1.0;
             return in_frames;
         }
+        let speed = speed.clamp(1.0, 1.02);
 
         out.clear();
         #[allow(clippy::cast_precision_loss)]

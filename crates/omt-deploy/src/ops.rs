@@ -779,8 +779,16 @@ pub fn alpine_setup(
     let command = format!("/bin/sh {remote_q}; rc=$?; rm -f -- {remote_q}; exit $rc");
     let r = s.run(&command, &stdin_text.0, cancel)?;
     let wifi_password = settings.wifi.as_ref().map_or("", |w| w.password.text());
-    let secrets =
-        [settings.root_password.text(), settings.pi_password.text(), wifi_password, psk.text()];
+    let conn_secrets = connection_secrets(c);
+    let secrets = [
+        settings.root_password.text(),
+        settings.pi_password.text(),
+        wifi_password,
+        psk.text(),
+        conn_secrets[0],
+        conn_secrets[1],
+        conn_secrets[2],
+    ];
     let combined = r.combined();
     if !r.success() {
         return Err(fail_with_detail("Alpine sys install failed", &redact(&combined, &secrets)));

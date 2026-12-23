@@ -20,7 +20,8 @@ if [ -z "${CODESIGN_NO_TIMESTAMP:-}" ]; then
     set -- "$@" -ts "${CODESIGN_TSA:-http://timestamp.digicert.com}"
 fi
 
-tmp="$file.signing"
+tmp="$(mktemp "${file}.signing.XXXXXX")"
+trap 'rm -f -- "${tmp}"' EXIT
 osslsigncode "$@" -in "$file" -out "$tmp"
 
 # Prove the signature before it replaces the original: it must verify against
@@ -29,9 +30,9 @@ if ! osslsigncode verify -CAfile "$dir/codesign.pem" -in "$tmp" >/dev/null 2>&1;
     # osslsigncode checks the signing chain against -CAfile only, so a failure
     # here is a real problem; show why.
     osslsigncode verify -CAfile "$dir/codesign.pem" -in "$tmp" >&2 || true
-    rm -f "$tmp"
     echo "ERROR: the signature on $file did not verify" >&2
     exit 1
 fi
 mv "$tmp" "$file"
+trap - EXIT
 echo "signed $file"

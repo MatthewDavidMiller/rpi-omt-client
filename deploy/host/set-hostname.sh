@@ -65,10 +65,19 @@ publish() {
         }
     fi
     publish_tmp="$(mktemp "${publish_path}.omt-hostname.XXXXXX")"
-    cat > "${publish_tmp}"
-    chmod "${publish_mode}" "${publish_tmp}"
-    chown root:root "${publish_tmp}"
-    mv -f -- "${publish_tmp}" "${publish_path}"
+    if ! (
+        cat > "${publish_tmp}" &&
+        chmod "${publish_mode}" "${publish_tmp}" &&
+        chown root:root "${publish_tmp}" &&
+        sync -f "${publish_tmp}" 2>/dev/null || sync
+    ); then
+        rm -f -- "${publish_tmp}"
+        exit 1
+    fi
+    if ! mv -f -- "${publish_tmp}" "${publish_path}"; then
+        rm -f -- "${publish_tmp}"
+        exit 1
+    fi
 }
 
 SCRATCH="$(mktemp /tmp/omt-hostname.XXXXXX)"

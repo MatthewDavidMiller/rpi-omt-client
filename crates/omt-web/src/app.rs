@@ -85,6 +85,7 @@ impl Form {
                 return Self::default();
             };
             if let Some(entry) = out.iter_mut().find(|(k, _)| *k == key) {
+                omt_common::buf::wipe_string(&mut entry.1);
                 entry.1 = value;
             } else if out.len() < FORM_MAX {
                 out.push((key, value));
@@ -373,9 +374,17 @@ impl Ctx<'_, '_> {
         // login form.
         let existing = request_cookie(self.req, LOGIN_COOKIE, SESSION_COOKIE_MAX)
             .filter(|n| n.len() == 48 && n.bytes().all(|b| b.is_ascii_hexdigit()));
-        let (nonce, set_new) = match existing {
-            Some(n) => (n, false),
-            None => (rand::random_hex(24).unwrap_or_default(), true),
+        let (nonce, set_new) = if let Some(n) = existing {
+            (n, false)
+        } else if let Ok(n) = rand::random_hex(24) {
+            (n, true)
+        } else {
+            self.error_page(
+                "Service unavailable",
+                "Unable to generate a secure login token right now.",
+                503,
+            );
+            return;
         };
         let token = self.app.auth.csrf_token("login", &nonce).unwrap_or_default();
         let mut ctx = self.common(false, &token, "auth.login");
@@ -536,7 +545,9 @@ fn login_get(r: &mut Ctx<'_, '_>) {
 
 fn login_post(r: &mut Ctx<'_, '_>) {
     let limit = r.app.settings.login_limit;
-    if !r.allow("login", limit) {
+    let global_limit =
+        RateLimit { count: limit.count.saturating_mul(4).max(20), window_ms: limit.window_ms };
+    if !r.allow("login", limit) || !allow(&mut r.app.rates, "login-global", "*", global_limit) {
         r.login_page("Too many login attempts. Please wait.", 429);
         return;
     }

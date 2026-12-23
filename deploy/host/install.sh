@@ -890,11 +890,14 @@ mv -fT "${COMPOSE_ENV_TMP}" "${COMPOSE_ENV_FILE}"
 echo "Installing fixed-purpose OpenRC services..."
 install -d -m 0755 "${HOST_COMPONENT_DIR}" /etc/init.d /etc/conf.d
 chown root:root "${HOST_COMPONENT_DIR}"
-if [[ -x "${DEPLOY_RECOVERY_HELPER}" && \
-      -f "${HOST_COMPONENT_DIR}/deploy-artifacts.txt" && \
-      ! -L "${HOST_COMPONENT_DIR}/deploy-artifacts.txt" ]]; then
-    "${DEPLOY_RECOVERY_HELPER}" recover "${INSTALL_DIR}" \
-        "${HOST_COMPONENT_DIR}/deploy-artifacts.txt"
+if [[ -x "${DEPLOY_RECOVERY_HELPER}" ]]; then
+    if [[ -f "${HOST_COMPONENT_DIR}/deploy-artifacts.txt" && \
+          ! -L "${HOST_COMPONENT_DIR}/deploy-artifacts.txt" ]]; then
+        "${DEPLOY_RECOVERY_HELPER}" recover "${INSTALL_DIR}" \
+            "${HOST_COMPONENT_DIR}/deploy-artifacts.txt"
+    else
+        "${DEPLOY_RECOVERY_HELPER}" recover "${INSTALL_DIR}"
+    fi
 fi
 host_publish_file "${HOST_DIAGNOSTICS_INSTALLED_SCRIPT}" 0755 root root < "${HOST_DIAGNOSTICS_SCRIPT}"
 host_publish_file "${HOST_EVENT_WATCHER_INSTALLED_SCRIPT}" 0755 root root < "${HOST_EVENT_WATCHER_SCRIPT}"

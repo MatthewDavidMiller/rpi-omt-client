@@ -25,7 +25,9 @@ sender_binary() {
 
 process_start_time() {
     local pid="$1"
-    awk '{ print $22 }' "/proc/${pid}/stat" 2>/dev/null
+    local stat_line
+    IFS= read -r stat_line < "/proc/${pid}/stat" 2>/dev/null || return 1
+    printf '%s\n' "${stat_line##*) }" | awk '{ print $20 }'
 }
 
 process_matches() {

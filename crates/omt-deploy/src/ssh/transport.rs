@@ -155,7 +155,8 @@ impl<'c> Transport<'c> {
 
     fn send_raw(&mut self, data: &[u8]) -> Result<()> {
         let idle = self.idle_ms;
-        self.sock()?.send(data, idle)
+        let cancel = self.cancel;
+        self.sock()?.send(data, idle, cancel)
     }
 
     fn exchange_identification(&mut self, deadline: u64) -> Result<()> {

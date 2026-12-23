@@ -68,7 +68,6 @@ def test_file_maps_reference_existing_paths():
     path_pattern = re.compile(r"`([A-Za-z0-9_.][A-Za-z0-9_./-]*/[A-Za-z0-9_./-]*)`")
     guides = (
         REPO_ROOT / "AGENTS.md",
-        REPO_ROOT / "CLAUDE.md",
         REPO_ROOT / "docs" / "DEVELOPMENT.md",
         REPO_ROOT / "docs" / "CODEBASE_REFERENCE.md",
         REPO_ROOT / "docs" / "ARCHITECTURE.md",

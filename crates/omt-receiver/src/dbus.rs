@@ -149,12 +149,20 @@ impl Message {
             raw: Vec::new(),
         };
         let (mut pos, end) = (16, 16 + fields_len);
+        let mut seen_fields: u16 = 0;
         while pos < end {
             if !align_to(&raw, &mut pos, end, 8) || pos >= end {
                 return None;
             }
             let code = raw[pos];
             pos += 1;
+            if (1..=9).contains(&code) {
+                let bit = 1u16 << code;
+                if seen_fields & bit != 0 {
+                    return None;
+                }
+                seen_fields |= bit;
+            }
             let sig = read_str(&raw, &mut pos, end, big, true)?;
             if sig.len() != 1 {
                 return None;

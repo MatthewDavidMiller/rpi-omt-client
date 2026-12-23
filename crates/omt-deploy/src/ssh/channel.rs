@@ -217,6 +217,9 @@ impl<'s, 'c> Channel<'s, 'c> {
                 self.remote_id = wire::u32(&mut r).ok_or_else(malformed)?;
                 self.remote_window = u64::from(wire::u32(&mut r).ok_or_else(malformed)?);
                 self.remote_max_packet = wire::u32(&mut r).ok_or_else(malformed)?;
+                if self.remote_max_packet == 0 {
+                    return Err(malformed());
+                }
                 self.opened = true;
             }
             msg::CHANNEL_OPEN_FAILURE => self.open_failed = true,

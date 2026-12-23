@@ -131,9 +131,9 @@ pub fn deflate(data: &[u8], out: &mut Vec<u8>) {
     // One fixed-Huffman block for the whole member: BFINAL=1, BTYPE=01.
     w.put_bits(1, 1);
     w.put_bits(1, 2);
-    let mut head = vec![usize::MAX; HASH_SIZE];
-    let mut prev = vec![usize::MAX; WINDOW];
     let len = data.len();
+    let mut head = if len >= MIN_MATCH { vec![usize::MAX; HASH_SIZE] } else { Vec::new() };
+    let mut prev = if len >= MIN_MATCH { vec![usize::MAX; WINDOW] } else { Vec::new() };
     let mut i = 0;
     while i < len {
         let (mut best_len, mut best_dist) = (0, 0);
@@ -230,7 +230,13 @@ impl Zip {
             self.failed = true;
             return;
         };
-        if self.out.len() + 30 + name.len() + body.len() > self.limit {
+        let needed = self
+            .out
+            .len()
+            .checked_add(30)
+            .and_then(|n| n.checked_add(name.len()))
+            .and_then(|n| n.checked_add(body.len()));
+        if needed.is_none_or(|n| n > self.limit) {
             self.failed = true;
             return;
         }

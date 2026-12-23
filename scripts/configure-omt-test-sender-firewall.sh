@@ -28,13 +28,12 @@ EOF
     [[ -z "${rest:-}" ]] || return 1
     [[ "${o1:-}" =~ ^[0-9]+$ && "${o2:-}" =~ ^[0-9]+$ && \
        "${o3:-}" =~ ^[0-9]+$ && "${o4:-}" =~ ^[0-9]+$ ]] || return 1
-    (( o1 <= 255 && o2 <= 255 && o3 <= 255 && o4 <= 255 )) || return 1
-    # Leading zeros would make this look like octal in some parsers.
-    [[ "${o1}${o2}${o3}${o4}" =~ ^[0-9]+$ ]] || return 1
+    # Reject leading zeros before arithmetic so 08/09 do not trigger octal errors.
     [[ ! "${o1}" =~ ^0[0-9] ]] || return 1
     [[ ! "${o2}" =~ ^0[0-9] ]] || return 1
     [[ ! "${o3}" =~ ^0[0-9] ]] || return 1
     [[ ! "${o4}" =~ ^0[0-9] ]] || return 1
+    (( 10#${o1} <= 255 && 10#${o2} <= 255 && 10#${o3} <= 255 && 10#${o4} <= 255 )) || return 1
 }
 
 if [[ "${source_input}" == */* ]]; then
@@ -48,7 +47,8 @@ valid_ipv4 "${source_ip}" || {
     echo "ERROR: invalid source IPv4 address or CIDR: ${source_input}" >&2
     exit 2
 }
-[[ "${source_prefix}" =~ ^[0-9]+$ ]] && (( source_prefix >= 16 && source_prefix <= 32 )) || {
+[[ "${source_prefix}" =~ ^[0-9]+$ && ! "${source_prefix}" =~ ^0[0-9] ]] && \
+    (( 10#${source_prefix} >= 16 && 10#${source_prefix} <= 32 )) || {
     echo "ERROR: source scopes broader than /16 are refused" >&2
     exit 2
 }
@@ -105,13 +105,23 @@ remove_rule() {
 
 nft_reload() {
     if [[ -f /etc/nftables.nft ]]; then
+        "${runner[@]}" nft -c -f /etc/nftables.nft
+        if ! grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset([[:space:]]|$)' /etc/nftables.nft; then
+            "${runner[@]}" nft flush ruleset
+        fi
         "${runner[@]}" nft -f /etc/nftables.nft
     fi
 }
 
 nft_rule_present() {
+    local addr_re="${source_ip//./\\.}"
+    if [[ "${source_prefix}" == "32" ]]; then
+        addr_re="${addr_re}(/32)?"
+    else
+        addr_re="${addr_re}/${source_prefix}"
+    fi
     "${runner[@]}" nft list chain inet filter input 2>/dev/null | \
-        grep -F "${source_ip}" | grep -Fq "tcp dport 6400-6600"
+        grep -Eq "ip saddr ${addr_re}[[:space:]].*tcp dport 6400-6600"
 }
 
 use_firewalld=false
@@ -135,10 +145,12 @@ case "${action}" in
         if [[ "${use_nft}" == true ]]; then
             "${runner[@]}" mkdir -p /etc/nftables.d
             nft_tmp="$(mktemp)"
+            trap 'rm -f -- "${nft_tmp:-}"' EXIT
             printf 'table inet filter {\n    chain input {\n        %s\n    }\n}\n' \
                 "${nft_rule}" > "${nft_tmp}"
             "${runner[@]}" install -m 0600 "${nft_tmp}" "${nft_drop_in}"
             rm -f -- "${nft_tmp}"
+            trap - EXIT
             nft_reload
             if ! nft_rule_present; then
                 "${runner[@]}" nft add rule inet filter input \

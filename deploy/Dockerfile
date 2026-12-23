@@ -126,6 +126,10 @@ RUN case "${TARGETARCH}" in \
         --keys-dir "/usr/share/apk/keys/${arch}" \
         --repositories-file /rootfs/etc/apk/repositories \
         alsa-lib bash coreutils libcrypto3 libssl3 openssl util-linux \
+    && apk upgrade --root /rootfs --arch "${arch}" --no-cache --no-scripts \
+        --keys-dir "/usr/share/apk/keys/${arch}" \
+        --repositories-file /rootfs/etc/apk/repositories \
+        busybox busybox-binsh ssl_client \
     && [ -e "/rootfs/lib/ld-musl-${arch}.so.1" ] \
     && { grep -qx /bin/bash /rootfs/etc/shells || echo /bin/bash >> /rootfs/etc/shells; } \
     && printf '%s\n' 'omt:x:101:omt' >> /rootfs/etc/group \

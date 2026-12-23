@@ -182,6 +182,7 @@ impl Pcm {
         buffer_us: u32,
         period_us: u32,
     ) -> Result<(snd_pcm_uframes_t, snd_pcm_uframes_t), StepError> {
+        self.channels = None;
         let mut raw = std::ptr::null_mut();
         // SAFETY: `raw` is a valid out-pointer.
         check("snd_pcm_hw_params_malloc", unsafe { snd_pcm_hw_params_malloc(&raw mut raw) })?;

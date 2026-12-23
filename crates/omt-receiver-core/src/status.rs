@@ -94,7 +94,10 @@ pub fn sanitize_detail(value: &str) -> String {
     for c in value.chars() {
         let cp = u32::from(c);
         let control = cp < 0x20 || (0x7F..=0x9F).contains(&cp);
-        if !control && out.len() + c.len_utf8() <= DETAIL_LIMIT {
+        if !control {
+            if out.len() + c.len_utf8() > DETAIL_LIMIT {
+                break;
+            }
             out.push(c);
         }
     }

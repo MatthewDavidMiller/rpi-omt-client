@@ -684,13 +684,6 @@ fn session(
                             &sanitize_detail(e.message()),
                             &described,
                         ));
-                        wait_with_heartbeat(
-                            RECOVER_BACKOFF_MS * u64::from(attempts),
-                            status,
-                            Some(connector),
-                            stop,
-                            log,
-                        );
                         continue;
                     }
                     reconnects += 1;

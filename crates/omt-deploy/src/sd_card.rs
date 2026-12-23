@@ -119,7 +119,7 @@ pub fn prepare_sd_card(
     }
     let mut wifi = wpa_supplicant_config(s)?;
     let written = sys::write_file_sync(&headless_target, &headless)
-        .and_then(|()| sys::write_file_sync(&wifi_target, wifi.as_bytes()));
+        .and_then(|()| sys::write_file_sync_mode(&wifi_target, wifi.as_bytes(), 0o600));
     omt_common::buf::wipe_string(&mut wifi);
     written?;
     report(p, "Wrote headless.apkovl.tar.gz and wpa_supplicant.conf to the Alpine boot partition.");

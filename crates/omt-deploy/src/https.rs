@@ -260,10 +260,16 @@ fn exchange(c: &mut Conn<'_>, u: &UrlParts, limit: usize) -> Result<Reply> {
     let rest = head.split_off(header_end);
     let headers = String::from_utf8_lossy(&head).into_owned();
     let malformed = || Error::new("malformed HTTP response");
-    if headers.len() < 12 || !headers.starts_with("HTTP/1.") {
+    let hb = headers.as_bytes();
+    if hb.len() < 12
+        || !hb.starts_with(b"HTTP/1.")
+        || !matches!(hb[7], b'0' | b'1')
+        || hb[8] != b' '
+        || !matches!(hb.get(12), Some(b' ' | b'\r'))
+    {
         return Err(malformed());
     }
-    let code = omt_common::buf::parse_u64(&headers.as_bytes()[9..12], 999).ok_or_else(malformed)?;
+    let code = omt_common::buf::parse_u64(&hb[9..12], 999).ok_or_else(malformed)?;
     if (300..400).contains(&code) && code != 304 {
         let location = header_value(&headers, "Location").filter(|l| !l.is_empty());
         return Ok(Reply::Redirect(location.map(str::to_owned)));

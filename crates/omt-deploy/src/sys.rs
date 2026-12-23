@@ -104,20 +104,23 @@ impl Sock {
     }
 
     /// Sends everything, waiting at most `timeout_ms` for the socket to
-    /// drain.
-    pub fn send(&mut self, data: &[u8], timeout_ms: u64) -> Result<()> {
+    /// drain, polling `cancel` between waits.
+    pub fn send(&mut self, data: &[u8], timeout_ms: u64, cancel: Option<&Cancel>) -> Result<()> {
         let deadline = now_ms() + timeout_ms;
         let mut rest = data;
         while !rest.is_empty() {
+            check_cancel(cancel)?;
             match self.0.write(rest) {
                 Ok(0) => return Err(Error::new("network write failed: connection closed")),
                 Ok(n) => rest = &rest[n..],
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     let now = now_ms();
-                    if now >= deadline || !wait_socket(&self.0, true, deadline - now)? {
+                    if now >= deadline {
                         return Err(Error::new("network write timed out"));
                     }
+                    let slice = (deadline - now).min(100);
+                    let _ = wait_socket(&self.0, true, slice)?;
                 }
                 Err(e) => return Err(os_error("network write failed", &e)),
             }
@@ -276,18 +279,38 @@ pub fn read_file(path: &str, limit: usize) -> Result<Vec<u8>> {
     }
 }
 
-/// Creates or truncates `path`, writes `data`, and flushes it to the device.
-pub fn write_file_sync(path: &str, data: &[u8]) -> Result<()> {
+/// Atomically writes `data` to `path` with explicit Unix permissions via a
+/// sibling temp file, `sync_all`, and rename.
+pub fn write_file_sync_mode(path: &str, data: &[u8], mode: u32) -> Result<()> {
+    let nonce = omt_common::rand::random_hex(8)
+        .map_err(|_| Error::new("could not generate temporary file name"))?;
+    let tmp = format!("{path}.{nonce}.tmp");
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o644).custom_flags(omt_sys::posix::O_NOFOLLOW);
+        options.mode(mode).custom_flags(omt_sys::posix::O_NOFOLLOW);
     }
-    let mut f = options.open(path).map_err(|e| os_error(path, &e))?;
-    f.write_all(data).map_err(|e| os_error(path, &e))?;
-    f.sync_all().map_err(|e| os_error(path, &e))
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut f = options.open(&tmp).map_err(|e| os_error(&tmp, &e))?;
+    let result =
+        f.write_all(data).and_then(|()| f.sync_all()).map_err(|e| os_error(&tmp, &e)).and_then(
+            |()| {
+                drop(f);
+                fs::rename(&tmp, path).map_err(|e| os_error(path, &e))
+            },
+        );
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Atomically writes `data` to `path` with default mode `0o644`.
+pub fn write_file_sync(path: &str, data: &[u8]) -> Result<()> {
+    write_file_sync_mode(path, data, 0o644)
 }
 
 /// The identity of a regular, non-link file: device, inode, size, and

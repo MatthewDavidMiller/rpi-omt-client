@@ -12,7 +12,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use omt_sys::posix::{O_DIRECTORY, O_NOFOLLOW};
+use omt_sys::posix::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
 
 use crate::{Error, Result};
 
@@ -31,7 +31,7 @@ pub fn read_bounded(path: impl AsRef<Path>, maximum: usize) -> Result<Option<Vec
     if before.len() > maximum as u64 {
         return Err(Error::new("file exceeds its size limit"));
     }
-    let file = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path)?;
+    let file = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path)?;
     let opened = file.metadata()?;
     if opened.dev() != before.dev() || opened.ino() != before.ino() || !opened.file_type().is_file()
     {
@@ -152,7 +152,8 @@ pub fn write_fixed_inode(path: impl AsRef<Path>, data: &[u8], maximum: usize) ->
     if !before.file_type().is_file() {
         return Err(Error::new("request file is unsafe"));
     }
-    let mut file = OpenOptions::new().write(true).custom_flags(O_NOFOLLOW).open(path)?;
+    let mut file =
+        OpenOptions::new().write(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path)?;
     let opened = file.metadata()?;
     if opened.dev() != before.dev() || opened.ino() != before.ino() || !opened.file_type().is_file()
     {

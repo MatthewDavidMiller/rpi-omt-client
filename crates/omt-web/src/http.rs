@@ -206,7 +206,7 @@ impl<'a> Request<'a> {
 
     /// A request built from a parsed head over `data` (exposed for tests).
     pub fn new(head: &'a Head, data: &'a [u8], peer: &'a str) -> Self {
-        let body_end = (head.head_len + head.content_length).min(data.len());
+        let body_end = head.head_len.saturating_add(head.content_length).min(data.len());
         Self {
             method: &head.method,
             path: &head.path,
@@ -271,6 +271,7 @@ struct Conn {
     head: Option<Head>,
     close_after: bool,
     sent_continue: bool,
+    interim_continue: bool,
     peer: String,
 }
 
@@ -330,6 +331,15 @@ impl Conn {
     }
 
     fn after_write(&mut self) {
+        if self.interim_continue {
+            self.interim_continue = false;
+            self.sent_continue = true;
+            self.out.clear();
+            self.out_pos = 0;
+            self.state = State::Read;
+            self.deadline = now_ms() + BODY_TIMEOUT_MS;
+            return;
+        }
         if self.close_after {
             self.state = State::Shutdown;
             return;
@@ -343,10 +353,13 @@ impl Conn {
         }
         // Keep the connection, and any pipelined bytes after this request.
         if let Some(head) = self.head.take() {
-            let used = (head.head_len + head.content_length).min(self.input.len());
+            let used = head.head_len.saturating_add(head.content_length).min(self.input.len());
             self.input[..used].fill(0);
             std::hint::black_box(&self.input[..used]);
             self.input.drain(..used);
+        }
+        if self.input.is_empty() && self.input.capacity() > 64 * 1024 {
+            self.input = Vec::new();
         }
         self.sent_continue = false;
         self.state = State::Read;
@@ -478,7 +491,7 @@ impl Server {
         let Some(stream) = self.ctx.accept(socket) else { return false };
         let peer = match peer.ip() {
             IpAddr::V4(a) => a.to_string(),
-            IpAddr::V6(_) => "unknown".to_owned(),
+            IpAddr::V6(a) => a.to_ipv4_mapped().map_or_else(|| a.to_string(), |v4| v4.to_string()),
         };
         let peer_count =
             self.conns.iter().filter(|c| c.as_ref().is_some_and(|c| c.peer == peer)).count();
@@ -497,6 +510,7 @@ impl Server {
             head: None,
             close_after: false,
             sent_continue: false,
+            interim_continue: false,
             peer,
         };
         if !drive(&mut c, self.max_body, handler) {
@@ -540,18 +554,16 @@ fn process_input(c: &mut Conn, max_body: usize, handler: &mut dyn Handler) {
         if head.content_length > 0
             && !c.sent_continue
             && expects_continue
-            && c.input.len() < head.head_len + head.content_length
+            && c.input.len() < head.head_len.saturating_add(head.content_length)
         {
-            let interim = b"HTTP/1.1 100 Continue\r\n\r\n";
-            c.sent_continue = true;
-            match c.stream.write(interim) {
-                Io::Done(n) if n == interim.len() => {}
-                Io::WantRead | Io::WantWrite => {}
-                _ => {
-                    c.state = State::Shutdown;
-                    return;
-                }
-            }
+            c.head = Some(head);
+            c.out.clear();
+            c.out_pos = 0;
+            c.out.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+            c.interim_continue = true;
+            c.state = State::Write;
+            c.deadline = now_ms() + WRITE_TIMEOUT_MS;
+            return;
         }
         c.head = Some(head);
     }

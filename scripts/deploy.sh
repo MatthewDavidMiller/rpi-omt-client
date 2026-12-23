@@ -12,7 +12,7 @@ MANIFEST="${PROJECT_ROOT}/deploy/manifest-v3.txt"
 TRANSACTION_HELPER="${PROJECT_ROOT}/deploy/transaction.sh"
 BOOTSTRAP_SCRIPT="${PROJECT_ROOT}/deploy/host/bootstrap.sh"
 # Kept in step with deploy/host/install.sh, which refuses any other series.
-SUPPORTED_ALPINE_SERIES=3.24
+SUPPORTED_ALPINE_SERIES=3.25
 # The supported-board table, shared with the installer rather than restated, so
 # this path and the appliance can never disagree about what will install.
 # shellcheck source=deploy/lib/board-profile.sh

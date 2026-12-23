@@ -56,15 +56,32 @@ if [[ -e "${REQUEST_FILE}" || -L "${REQUEST_FILE}" ]]; then
     request_lines=()
     declare -A request_fields=()
     if [[ -f "${REQUEST_FILE}" && ! -L "${REQUEST_FILE}" ]]; then
-        request_before="$(stat -c '%d:%i:%s' -- "${REQUEST_FILE}" 2>/dev/null || true)"
-        request_size="${request_before##*:}"
-        if [[ "${request_size}" =~ ^[0-9]+$ ]] && \
+        expected_uid="${OMT_UID:-}"
+        expected_gid="${OMT_GID:-}"
+        request_before="$(stat -c '%d:%i:%s:%F:%u:%g:%a' -- "${REQUEST_FILE}" 2>/dev/null || true)"
+        request_size=""
+        request_owner_ok=true
+        if [[ "${request_before}" =~ ^[^:]+:[^:]+:([0-9]+):regular\ file:([0-9]+):([0-9]+):([0-7]+)$ ]]; then
+            request_size="${BASH_REMATCH[1]}"
+            if [[ -n "${expected_uid}" && "${BASH_REMATCH[2]}" != "${expected_uid}" ]]; then
+                request_owner_ok=false
+            fi
+            if [[ -n "${expected_gid}" && "${BASH_REMATCH[3]}" != "${expected_gid}" ]]; then
+                request_owner_ok=false
+            fi
+            if [[ "${BASH_REMATCH[4]}" != "600" ]]; then
+                request_owner_ok=false
+            fi
+        else
+            request_owner_ok=false
+        fi
+        if [[ "${request_owner_ok}" == "true" && "${request_size}" =~ ^[0-9]+$ ]] && \
            (( request_size <= HOST_REQUEST_MAX_BYTES )); then
             mapfile -t request_lines < <(
                 head -c "$((HOST_REQUEST_MAX_BYTES + 1))" -- "${REQUEST_FILE}" \
                     2>/dev/null
             )
-            request_after="$(stat -c '%d:%i:%s' -- "${REQUEST_FILE}" \
+            request_after="$(stat -c '%d:%i:%s:%F:%u:%g:%a' -- "${REQUEST_FILE}" \
                 2>/dev/null || true)"
             if [[ "${request_before}" == "${request_after}" && \
                   -f "${REQUEST_FILE}" && ! -L "${REQUEST_FILE}" ]]; then

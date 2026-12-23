@@ -99,9 +99,10 @@ pub fn missing_frames(expected: i64, timestamp: i64, rate: i32, samples: i64) ->
     {
         return 0;
     }
-    // Bounded above by the cap times the rate, far inside i64.
+    // Bounded above by the cap times the rate, far inside i64; widen for
+    // comparison so arbitrary public-API `samples` cannot overflow.
     let frames = ticks * i64::from(rate) / TICKS_PER_SECOND;
-    if frames * 4 < samples * 3 { 0 } else { frames }
+    if i128::from(frames) * 4 < i128::from(samples) * 3 { 0 } else { frames }
 }
 
 /// Interleaves planar float samples into `out`, which holds at least

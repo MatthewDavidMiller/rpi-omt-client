@@ -250,7 +250,17 @@ rollback() {
     local status=$?
     trap - EXIT HUP INT TERM
     if [[ "${transaction_committed}" != "true" && -d "${prepared}" ]]; then
-        rollback_prepared "${prepared}" || true
+        if [[ -f "${prepared}/ready" ]]; then
+            if rollback_prepared "${prepared}"; then
+                mv -f -- "${prepared}" "${prepared%.prepared}.rolled-back"
+                sync_dir "${journal_root}"
+                remove_tree "${prepared%.prepared}.rolled-back"
+                sync_dir "${journal_root}"
+            fi
+        else
+            remove_tree "${prepared}"
+            sync_dir "${journal_root}"
+        fi
     fi
     exit "${status}"
 }

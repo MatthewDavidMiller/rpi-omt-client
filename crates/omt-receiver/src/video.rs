@@ -831,7 +831,7 @@ impl VideoOutput {
         if self.connector_id == 0 {
             return Present::Failed("Invalid DRM connector".to_owned());
         }
-        let (info, mut modes) = match get_connector(fd, self.connector_id) {
+        let (mut info, mut modes) = match get_connector(fd, self.connector_id) {
             Ok(x) => x,
             Err(e) => {
                 return Present::Failed(os_detail("Selected HDMI connector is unavailable", &e));
@@ -851,6 +851,7 @@ impl VideoOutput {
                 if probed_info.connection != drm::DRM_MODE_CONNECTED {
                     return Present::Failed("Selected HDMI connector is unavailable".to_owned());
                 }
+                info = probed_info;
                 modes = probed_modes;
             }
             if modes.is_empty() {
